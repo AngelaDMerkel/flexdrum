@@ -44,47 +44,6 @@ const KNOWN_GAPS: &[&str] = &[
     "IFD0 lost tags 0xb4c5",
 ];
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Stats {
-    mean: f64,
-    p99: u32,
-    max: u32,
-}
-
-/// Per-channel |ours - theirs| in 8-bit levels, both images 14-bit.
-fn compare(ours: &Image, theirs: &Image) -> [Stats; 3] {
-    assert_eq!((ours.width, ours.height), (theirs.width, theirs.height));
-    let mut hist = [[0u64; 256]; 3];
-    let (pa, _) = ours.data.as_chunks::<3>();
-    let (pb, _) = theirs.data.as_chunks::<3>();
-    for (a, b) in pa.iter().zip(pb) {
-        for c in 0..3 {
-            let d = (i32::from(a[c] >> 6) - i32::from(b[c] >> 6)).unsigned_abs();
-            hist[c][d.min(255) as usize] += 1;
-        }
-    }
-    let mut out = [Stats::default(); 3];
-    for c in 0..3 {
-        let n: u64 = hist[c].iter().sum();
-        let sum: u64 = hist[c].iter().enumerate().map(|(d, k)| d as u64 * k).sum();
-        let mut seen = 0;
-        let mut p99 = 0;
-        for (d, k) in hist[c].iter().enumerate() {
-            seen += k;
-            if seen * 100 >= n * 99 {
-                p99 = d as u32;
-                break;
-            }
-        }
-        out[c] = Stats {
-            mean: sum as f64 / n.max(1) as f64,
-            p99,
-            max: hist[c].iter().rposition(|&k| k > 0).unwrap_or(0) as u32,
-        };
-    }
-    out
-}
-
 /// Tag numbers of every IFD (offsets and values are deliberately not compared).
 fn tag_sets(path: &Path) -> Vec<BTreeSet<u16>> {
     let t = TiffFile::open(path).unwrap();
@@ -128,7 +87,7 @@ fn structure_diff(original: &Path, resaved: &Path) -> Vec<String> {
 struct Report {
     name: String,
     size: (usize, usize),
-    stats: [Stats; 3],
+    stats: [flexcolor_preview::ChannelError; 3],
     structure: Vec<String>,
     /// How FlexColor's preview was reproduced: its flavor, and why not exactly when it is not.
     how: String,
@@ -154,7 +113,9 @@ fn check_file(path: &Path, tmp: &Path) -> Result<Option<Report>, String> {
     };
     let doc = ScanDocument::open(path).map_err(|e| e.to_string())?;
     let ours = flexcolor_preview::reproduce(&doc, &uncorrected);
-    let stats = compare(&ours.image, &theirs);
+    let stats = flexcolor_preview::compare(&ours.image, &theirs)
+        .map_err(|e| e.to_string())?
+        .channels;
     let how = match &ours.note {
         Some(n) => format!("{:?}, {n}", ours.flavor),
         None => format!("{:?}", ours.flavor),
@@ -370,7 +331,7 @@ fn synthetic_set_matches_and_round_trips() {
 fn error_stats_are_measured_in_8_bit_levels() {
     let a = Image::from_interleaved(2, vec![0, 0, 0, 64 * 5, 64 * 5, 64 * 5]);
     let b = Image::from_interleaved(2, vec![0; 6]);
-    let s = compare(&a, &b);
+    let s = flexcolor_preview::compare(&a, &b).unwrap().channels;
     assert_eq!(s[0].max, 5);
     assert!((s[1].mean - 2.5).abs() < 1e-9);
     assert_eq!(s[2].p99, 5);
