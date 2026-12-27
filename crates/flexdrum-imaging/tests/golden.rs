@@ -12,7 +12,8 @@
 //! The comparison follows `flexctl inspect --compare`: render IFD2 (uncorrected preview) the way
 //! the FlexColor that wrote the file made IFD1 (`flexcolor_preview::reproduce`: the classic engine
 //! with the stored setting, as FlexColor for Mac or for Windows does it) and compare with IFD1
-//! (FlexColor's corrected preview) in 8-bit levels.
+//! (FlexColor's corrected preview) in 8-bit levels. A single-directory RGB16 file without
+//! FlexColor tags gets a structure check only. It contributes no preview error samples.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -20,10 +21,12 @@ use std::path::{Path, PathBuf};
 
 use flexdrum_imaging::ScanDocumentExt;
 use flexdrum_imaging::document::{Flavor, ScanDocument, SourceInfo};
+use flexdrum_imaging::export::Format;
 use flexdrum_imaging::flexcolor_preview;
 use flexdrum_imaging::image::Image;
 use flexdrum_imaging::settings::{ImageCorrection, ImageSetting, ScanMetadata};
-use flexdrum_imaging::tiff::TiffFile;
+use flexdrum_imaging::tiff::{TiffFile, tag};
+use flexdrum_imaging::verify;
 
 /// Fails the run when any file's mean error (8-bit levels) exceeds this. With unsharp mask ported
 /// the owner's first real file (FlexColor for Mac) is at 0.02 to 0.04 (p99 1, max 1); the owner's
@@ -45,8 +48,7 @@ const KNOWN_GAPS: &[&str] = &[
 ];
 
 /// Tag numbers of every IFD (offsets and values are deliberately not compared).
-fn tag_sets(path: &Path) -> Vec<BTreeSet<u16>> {
-    let t = TiffFile::open(path).unwrap();
+fn tag_sets(t: &TiffFile) -> Vec<BTreeSet<u16>> {
     t.ifds
         .iter()
         .map(|i| i.entries.iter().map(|e| e.tag).collect())
@@ -55,9 +57,14 @@ fn tag_sets(path: &Path) -> Vec<BTreeSet<u16>> {
 
 /// Differences between a file and its strict re-save: tag sets per IFD and the stored settings.
 /// Our own provenance (the `Flexdrum` metadata) is dropped by a strict save, so it is ignored.
-fn structure_diff(original: &Path, resaved: &Path) -> Vec<String> {
+fn structure_diff(
+    original: &TiffFile,
+    doc: &ScanDocument,
+    resaved: &Path,
+) -> Result<Vec<String>, String> {
     let mut diffs = Vec::new();
-    let (a, b) = (tag_sets(original), tag_sets(resaved));
+    let saved = TiffFile::open(resaved).map_err(|e| e.to_string())?;
+    let (a, b) = (tag_sets(original), tag_sets(&saved));
     if a.len() != b.len() {
         diffs.push(format!("IFD count {} vs {}", a.len(), b.len()));
     }
@@ -71,21 +78,22 @@ fn structure_diff(original: &Path, resaved: &Path) -> Vec<String> {
             diffs.push(format!("IFD{i} added tags {}", added.join(",")));
         }
     }
-    let (da, db) = (
-        ScanDocument::open(original).unwrap(),
-        ScanDocument::open(resaved).unwrap(),
-    );
-    if da.settings.current_ix != db.settings.current_ix {
+    let saved_doc = ScanDocument::open(resaved).map_err(|e| e.to_string())?;
+    if doc.settings.current_ix != saved_doc.settings.current_ix {
         diffs.push("current setting index changed".into());
     }
-    if da.settings.settings != db.settings.settings {
+    if doc.settings.settings != saved_doc.settings.settings {
         diffs.push("settings changed".into());
     }
-    diffs
+    Ok(diffs)
 }
 
 struct Report {
     name: String,
+    preview: Option<Preview>,
+}
+
+struct Preview {
     size: (usize, usize),
     stats: [flexcolor_preview::ChannelError; 3],
     structure: Vec<String>,
@@ -104,14 +112,69 @@ fn is_candidate(p: &Path) -> bool {
     )
 }
 
-/// Compares one file and checks its strict re-save. `Ok(None)` when the file has no FlexColor
-/// preview IFDs to compare against (for example a 3F re-saved by Photoshop).
-fn check_file(path: &Path, tmp: &Path) -> Result<Option<Report>, String> {
-    let (theirs, uncorrected) = match ScanDocument::read_previews(path) {
-        Ok(p) => p,
-        Err(_) => return Ok(None),
-    };
-    let doc = ScanDocument::open(path).map_err(|e| e.to_string())?;
+/// Re-saving a scan in Photoshop can leave only the full-size 16-bit RGB TIFF.
+fn check_single_image(path: &Path, file: &TiffFile) -> Result<(), String> {
+    let first = &file.ifds[0];
+    if [
+        tag::SETTINGS_XML,
+        tag::SETTINGS_BINARY,
+        tag::SETTINGS_LEGACY,
+        tag::THUMBNAIL,
+        tag::THUMBNAIL_LEGACY,
+        tag::SOURCE_INFO,
+    ]
+    .iter()
+    .any(|&tag| first.get(tag).is_some())
+    {
+        return Err("3F tags present but both preview directories are missing".into());
+    }
+    let order = file.order;
+    if first.uint(order, tag::PHOTOMETRIC) != Some(2)
+        || first.uint(order, tag::SAMPLES_PER_PIXEL) != Some(3)
+        || first.uints(order, tag::BITS_PER_SAMPLE).as_deref() != Some(&[16, 16, 16])
+    {
+        return Err("expected a 16-bit RGB scan".into());
+    }
+    let (width, height) = verify::check_written(path, Format::Tiff)?;
+    // The offsets may be in the file even if the byte counts cannot cover the image.
+    const TILE_BYTE_COUNTS: u16 = 325;
+    let counts = first
+        .u64s(order, tag::STRIP_BYTE_COUNTS)
+        .or_else(|| first.u64s(order, TILE_BYTE_COUNTS))
+        .ok_or("missing TIFF byte counts")?;
+    if counts.is_empty() || counts.contains(&0) {
+        return Err("empty TIFF image data".into());
+    }
+    if first.uint(order, tag::COMPRESSION).unwrap_or(1) == 1 {
+        let expected = (u64::from(width) * u64::from(height))
+            .checked_mul(6)
+            .ok_or("RGB16 image size overflow")?;
+        let stored = counts
+            .into_iter()
+            .try_fold(0_u64, u64::checked_add)
+            .ok_or("TIFF byte count overflow")?;
+        if stored < expected {
+            return Err("short uncompressed RGB16 image".into());
+        }
+    }
+    Ok(())
+}
+
+/// A broken or incomplete pair of previews is a failure, never a structure-only result.
+fn check_file(path: &Path, tmp: &Path) -> Result<Report, String> {
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    let original = TiffFile::open(path).map_err(|e| e.to_string())?;
+    if original.ifds.len() == 1 {
+        check_single_image(path, &original)?;
+        return Ok(Report {
+            name,
+            preview: None,
+        });
+    }
+    let (theirs, uncorrected) = ScanDocument::read_previews(path).map_err(|e| e.to_string())?;
+    // The strict save loads the original pixels once. Comparing the previews and
+    // checking the settings do not need to keep the full image in memory.
+    let doc = ScanDocument::open_unloaded(path).map_err(|e| e.to_string())?;
     let ours = flexcolor_preview::reproduce(&doc, &uncorrected);
     let stats = flexcolor_preview::compare(&ours.image, &theirs)
         .map_err(|e| e.to_string())?
@@ -124,28 +187,40 @@ fn check_file(path: &Path, tmp: &Path) -> Result<Option<Report>, String> {
     let resaved = tmp.join("resave.3f");
     doc.save(&resaved, Flavor::FlexColor)
         .map_err(|e| e.to_string())?;
-    let structure = structure_diff(path, &resaved);
+    let structure = structure_diff(&original, &doc, &resaved);
     std::fs::remove_file(&resaved).ok();
-    Ok(Some(Report {
-        name: path.file_name().unwrap().to_string_lossy().into_owned(),
-        size: (theirs.width, theirs.height),
-        stats,
-        structure,
-        how,
-        exact: ours.exact,
-    }))
+    Ok(Report {
+        name,
+        preview: Some(Preview {
+            size: (theirs.width, theirs.height),
+            stats,
+            structure: structure?,
+            how,
+            exact: ours.exact,
+        }),
+    })
 }
 
 fn csv(reports: &[Report]) -> String {
     let mut s = String::from(
         "file,preview_w,preview_h,mean_r,mean_g,mean_b,p99_r,p99_g,p99_b,max_r,max_g,max_b,structure\n",
     );
-    for r in reports {
+    for report in reports {
+        let name = report.name.replace('"', "'");
+        let Some(r) = &report.preview else {
+            // Leave the two preview dimensions and nine error metrics empty.
+            let _ = writeln!(
+                s,
+                "\"{name}\",{}\"structure only (no previews)\"",
+                ",".repeat(11)
+            );
+            continue;
+        };
         let st = &r.stats;
         let _ = writeln!(
             s,
             "\"{}\",{},{},{:.3},{:.3},{:.3},{},{},{},{},{},{},\"{}\"",
-            r.name.replace('"', "'"),
+            name,
             r.size.0,
             r.size.1,
             st[0].mean,
@@ -168,11 +243,15 @@ fn csv(reports: &[Report]) -> String {
 }
 
 fn print(reports: &[Report]) {
-    for r in reports {
+    for report in reports {
+        let Some(r) = &report.preview else {
+            println!("{} (structure only, no previews)", report.name);
+            continue;
+        };
         let st = &r.stats;
         println!(
             "{} ({}): {}x{}  mean R {:.2} G {:.2} B {:.2} | p99 {}/{}/{} | max {}/{}/{} | structure {}",
-            r.name,
+            report.name,
             r.how,
             r.size.0,
             r.size.1,
@@ -209,7 +288,7 @@ fn real_files_match_flexcolor() {
     };
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
-        .filter_map(|e| e.ok().map(|e| e.path()))
+        .map(|entry| entry.expect("read golden directory entry").path())
         .filter(|p| is_candidate(p) && p.is_file())
         .collect();
     files.sort();
@@ -217,11 +296,7 @@ fn real_files_match_flexcolor() {
     let tmp = scratch("real");
     let mut reports = Vec::new();
     for f in &files {
-        match check_file(f, &tmp) {
-            Ok(Some(r)) => reports.push(r),
-            Ok(None) => eprintln!("skipped {} (no FlexColor preview IFDs)", f.display()),
-            Err(e) => panic!("{}: {e}", f.display()),
-        }
+        reports.push(check_file(f, &tmp).unwrap_or_else(|e| panic!("{}: {e}", f.display())));
     }
     std::fs::remove_dir_all(&tmp).ok();
 
@@ -234,11 +309,12 @@ fn real_files_match_flexcolor() {
     println!("wrote {}", out.join("golden.csv").display());
 
     assert!(
-        !reports.is_empty(),
-        "no comparable 3F files in {}",
+        reports.iter().any(|report| report.preview.is_some()),
+        "no comparable 3F previews in {}",
         dir.display()
     );
-    for r in &reports {
+    for report in &reports {
+        let Some(r) = &report.preview else { continue };
         for (c, s) in r.stats.iter().enumerate() {
             let max = if r.exact {
                 MAX_MEAN
@@ -248,7 +324,7 @@ fn real_files_match_flexcolor() {
             assert!(
                 s.mean <= max,
                 "{} ({}): channel {c} mean {:.2} exceeds {max}",
-                r.name,
+                report.name,
                 r.how,
                 s.mean
             );
@@ -258,7 +334,7 @@ fn real_files_match_flexcolor() {
             .iter()
             .filter(|d| !KNOWN_GAPS.contains(&d.as_str()))
             .collect();
-        assert!(new.is_empty(), "{}: {new:?}", r.name);
+        assert!(new.is_empty(), "{}: {new:?}", report.name);
     }
 }
 
@@ -308,20 +384,22 @@ fn synthetic_set_matches_and_round_trips() {
     for (name, c) in cases {
         let p = tmp.join(name);
         synthetic(&p, c, 96, 64);
-        let r = check_file(&p, &tmp)
-            .unwrap_or_else(|e| panic!("{name}: {e}"))
-            .unwrap_or_else(|| panic!("{name}: no previews"));
+        let r = check_file(&p, &tmp).unwrap_or_else(|e| panic!("{name}: {e}"));
         reports.push(r);
     }
     std::fs::remove_dir_all(&tmp).ok();
 
     // Our own writer produced both IFDs, so the classic engine must agree with itself, and the
     // report formatting must round-trip.
-    for r in &reports {
+    for report in &reports {
+        let r = report
+            .preview
+            .as_ref()
+            .expect("synthetic scan has previews");
         for s in &r.stats {
-            assert!(s.mean <= MAX_MEAN, "{}: mean {:.2}", r.name, s.mean);
+            assert!(s.mean <= MAX_MEAN, "{}: mean {:.2}", report.name, s.mean);
         }
-        assert!(r.structure.is_empty(), "{}: {:?}", r.name, r.structure);
+        assert!(r.structure.is_empty(), "{}: {:?}", report.name, r.structure);
     }
     let text = csv(&reports);
     assert_eq!(text.lines().count(), reports.len() + 1);
@@ -335,4 +413,84 @@ fn error_stats_are_measured_in_8_bit_levels() {
     assert_eq!(s[0].max, 5);
     assert!((s[1].mean - 2.5).abs() < 1e-9);
     assert_eq!(s[2].p99, 5);
+}
+
+#[test]
+fn synthetic_resaved_scan_reports_structure_without_error_scores() {
+    use flexdrum_imaging::document::write_plain;
+
+    let tmp = scratch("resaved");
+    let file = tmp.join("resaved.fff");
+    let image = Image::new(48, 32);
+    write_plain(&file, &image, false, 16, 3200.0).unwrap();
+    let report = check_file(&file, &tmp).unwrap();
+    assert!(report.preview.is_none());
+    let text = csv(&[report]);
+    let mut lines = text.lines();
+    let columns = lines.next().unwrap().split(',').count();
+    let fields: Vec<_> = lines.next().unwrap().split(',').collect();
+    assert_eq!(fields.len(), columns);
+    assert!(fields[1..12].iter().all(|s| s.is_empty()));
+    assert_eq!(fields[12], "\"structure only (no previews)\"");
+
+    // Even an in-bounds strip can be too short to contain all the RGB samples.
+    let mut tiff = TiffFile::open(&file).unwrap();
+    let order = tiff.order;
+    for count in [0, 6] {
+        let entry = tiff.ifds[0]
+            .entries
+            .iter_mut()
+            .find(|e| e.tag == tag::STRIP_BYTE_COUNTS)
+            .unwrap();
+        *entry = flexdrum_imaging::tiff::Entry::longs(order, tag::STRIP_BYTE_COUNTS, &[count]);
+        assert!(check_single_image(&file, &tiff).is_err());
+    }
+
+    // A truncated strip or a different sample depth is not a valid re-saved scan.
+    let size = file.metadata().unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(size / 2)
+        .unwrap();
+    assert!(check_file(&file, &tmp).is_err());
+    write_plain(&file, &image, false, 8, 3200.0).unwrap();
+    assert!(check_file(&file, &tmp).is_err());
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn synthetic_incomplete_and_invalid_previews_fail_the_check() {
+    use flexdrum_imaging::tiff::{self, ByteOrder, Entry, IfdSpec};
+
+    let tmp = scratch("bad-previews");
+    let path = tmp.join("bad.fff");
+    // The directories are readable, but the preview pair is absent, incomplete,
+    // or has the wrong depth for the uncorrected preview.
+    for count in 1..=3 {
+        let ifds = (0..count)
+            .map(|i| IfdSpec {
+                width: 1,
+                height: 1,
+                bits: if i == 0 { 16 } else { 8 },
+                samples: 3,
+                photometric: 2,
+                entries: if i == 0 {
+                    vec![Entry::bytes(tag::THUMBNAIL, tiff::ty::BYTE, vec![0; 8])]
+                } else {
+                    Vec::new()
+                },
+                pixels: Box::new(move |w| w.write_all(if i == 0 { &[0; 6] } else { &[0; 3] })),
+                rows_per_strip: None,
+                planar_config: false,
+                deflate: false,
+                children: Vec::new(),
+            })
+            .collect();
+        tiff::write(&path, ByteOrder::Big, ifds).unwrap();
+        assert_eq!(TiffFile::open(&path).unwrap().ifds.len(), count);
+        assert!(check_file(&path, &tmp).is_err(), "{count} directories");
+    }
+    std::fs::remove_dir_all(tmp).unwrap();
 }
