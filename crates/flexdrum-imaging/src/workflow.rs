@@ -1,7 +1,9 @@
 //! Shared steps between the CLI and the app: default settings per film and turning a finished
 //! scan into a document. Fitting and rendering a setting live in `develop`.
 
+use crate::density::FULL_SCALE;
 use crate::document::{DateTime, ENCODING_SQRT16, SOFTWARE, ScanDocument, SourceInfo};
+use crate::helpers::round14;
 use crate::image::Image;
 use crate::provenance::{CropCm, PartialScan, Provenance};
 use crate::settings::{ImageCorrection, ImageSetting, ScanMetadata};
@@ -28,6 +30,37 @@ pub fn open_film_pixels(path: &std::path::Path) -> crate::Result<(Image, bool)> 
     let image = doc.image.load()?;
     let image = std::sync::Arc::try_unwrap(image).unwrap_or_else(|a| (*a).clone());
     Ok((image, positive))
+}
+
+/// Converts calibrated film transmittance to the linear 14-bit image used by
+/// [`crate::develop::fit`] and [`crate::develop::develop`].
+///
+/// Supply interleaved linear RGB in row order, with 0 for no light and 1 for open light
+/// (no film). Each sample rounds to the nearest level on the full scale of 0 to 16383.
+/// For a camera scan, first correct for dark signal and uneven illumination and map the
+/// channels to scanner RGB. Keep the film base in the samples. The negative setting
+/// inverts the image during development.
+///
+/// Rejects empty images, a sample count other than `width * height * 3`, and any sample
+/// outside the finite range 0 to 1 inclusive.
+pub fn image_from_transmittance(width: usize, height: usize, rgb: &[f32]) -> crate::Result<Image> {
+    let samples = width.checked_mul(height).and_then(|n| n.checked_mul(3));
+    if rgb.is_empty() || samples != Some(rgb.len()) {
+        return Err(crate::Error::Format(format!(
+            "invalid transmittance image of {width} x {height} pixels with {} samples",
+            rgb.len()
+        )));
+    }
+    let mut data = Vec::with_capacity(rgb.len());
+    for (i, &t) in rgb.iter().enumerate() {
+        if !(0.0..=1.0).contains(&t) {
+            return Err(crate::Error::Format(format!(
+                "transmittance sample {i} must be between 0 and 1, got {t}"
+            )));
+        }
+        data.push(round14(t * f32::from(FULL_SCALE)));
+    }
+    Ok(Image::from_interleaved(width, data))
 }
 
 pub fn default_setting(film: Film) -> ImageSetting {
