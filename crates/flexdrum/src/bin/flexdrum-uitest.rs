@@ -88,6 +88,7 @@
 //!   host-drop              cut the app's connection to the host as a network failure would
 //!   open PATH              open a file as if picked in the Open dialog (out:REL: in the output
 //!                          folder, like `answer`)
+//!   open-camera-negative   File > Open Camera Negative, with the next queued answer
 //!   answer [PATH ...]      answer the next file prompt (Open, Choose, Import, Save, ...) with
 //!                          PATHs instead of showing the dialog; with none, as if cancelled.
 //!                          Queue it before the click that asks; answers are used in order.
@@ -1626,6 +1627,11 @@ impl Harness {
                 };
                 self.cx
                     .update(|cx| self.entity.update(cx, |w, cx| w.open_paths(vec![path], cx)));
+                self.pump(50);
+            }
+            "open-camera-negative" => {
+                self.cx
+                    .update(|cx| self.entity.update(cx, |w, cx| w.open_camera_negative(cx)));
                 self.pump(50);
             }
             "answer" => {

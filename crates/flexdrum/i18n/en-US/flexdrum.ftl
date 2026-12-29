@@ -74,6 +74,7 @@ action-quit = Quit { -app-name }
 
 # File menu.
 action-open = Open
+action-open-camera-negative = Open Camera Negative
 action-clear-recent = Clear Menu
 menu-open-recent = Open Recent
 menu-recent-item = { $name } ({ $folder })
@@ -2933,6 +2934,8 @@ docs-closed = Closed { $count ->
 }
 docs-read-failed = Cannot read the full scan of { $name }: { $error }
 docs-open = Open
+docs-camera-negative = Camera negative. Light estimated from sensor white. The RAW file is unchanged.
+docs-camera-original = The RAW file is read-only. Select a different file.
 docs-open-failed = Cannot open { $path }: { $error }
 # Shown over the window while files from another application are dragged over it.
 drop-hint-open = Release to open the scans

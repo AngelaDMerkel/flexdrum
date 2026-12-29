@@ -26,6 +26,7 @@ To see help for a part of the window, put the pointer on it and press F1. To see
 ## More topics
 
 - [Open FlexColor files](help:open-3f-files)
+- [Open a camera negative](help:camera-negative)
 - [Scan from another computer](help:network-host)
 - [Export presets](help:export-presets)
 - [Problems and solutions](help:troubleshooting)

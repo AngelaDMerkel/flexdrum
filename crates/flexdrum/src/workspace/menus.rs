@@ -45,6 +45,7 @@ declare_actions! {
     "Flexdrum" ShowAll crate::t!("action-show-all");
     "Flexdrum" Quit crate::t!("action-quit");
     "File" Open crate::t!("action-open");
+    "File" OpenCameraNegative crate::t!("action-open-camera-negative");
     "File" ClearRecent crate::t!("action-clear-recent");
     "File" Save crate::t!("action-save");
     "File" SaveAs crate::t!("action-save-as");
@@ -339,6 +340,7 @@ impl Workspace {
             "File",
             vec![
                 dialog_item(Open),
+                dialog_item(OpenCameraNegative),
                 MenuItem::submenu(self.open_recent_menu()),
                 MenuItem::separator(),
                 menu_item(Save).disabled(!doc),
@@ -595,6 +597,8 @@ impl Workspace {
         let d = on!(d, ShowWelcomeGuide, |this, window, cx| this
             .open_setup(window, cx));
         let d = on!(d, Open, |this, window, cx| this.open_files(cx));
+        let d = on!(d, OpenCameraNegative, |this, window, cx| this
+            .open_camera_negative(cx));
         let d = on!(d, ClearRecent, |this, window, cx| this.clear_recent(cx));
         let d = d.on_action(
             cx.listener(|this, a: &super::recent::OpenRecentFile, _, cx| {

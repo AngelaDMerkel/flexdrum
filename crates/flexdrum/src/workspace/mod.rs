@@ -236,6 +236,8 @@ struct Doc {
     /// Opened from a file or the Library, not made by this session's scans: the Scan mode's
     /// filmstrip leaves it out.
     opened: bool,
+    /// Read-only original. Never used as the path of a saved scan or a linked export.
+    camera_source: Option<PathBuf>,
 }
 
 /// What a cached histogram of a crop or of raw data was counted from.
@@ -322,6 +324,7 @@ impl Doc {
             before_setting: None,
             nav_thumb: None,
             opened: false,
+            camera_source: None,
         }
     }
 
