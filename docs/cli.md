@@ -131,8 +131,9 @@ above; empty without it).
 `dark_std_dev`, `frame`, `scanned` as `YYYY-MM-DDTHH:MM`, `application`, `scanner`), `settings`
 (one object each: `index`, `current`, `name`, `film`, `mode`, `gray_mix`, `gamma`, `highlight`,
 `shadow`, `saturation`, `engine`), `roll` and `frame` (the stored roll and frame, or null),
-`provenance` (lines, or null), `compare` (null without `--compare`; else `mean_difference` per
-channel and the percentages of samples in each difference band).
+`provenance` (lines, or null), `compare` (null without `--compare`; else `mean_difference`,
+`p99_difference` and `max_difference` per channel in 8-bit levels, the percentages of samples in
+each difference band, `mean_signed_difference` and `signed_difference_by_tone`).
 
 `detect`: `width_px`, `height_px`, `width_cm`, `height_cm`, `dpi`, `frame_name`, `film` (`slide` or
 `negative`), `nominal_mm`, `margin_mm`, `elapsed_ms`, `overlay`, and `frames`: one object per
@@ -471,7 +472,8 @@ flexctl inspect INPUT [--compare DIR] [--json]
 Prints what a 3F contains: size and dpi, source device and scan time, each stored setting (the
 current one is marked `*`) with film, levels and engine, Flexdrum metadata, the roll and frame,
 and provenance. Lines start with a keyword (`image`, `source`, `roll`, `provenance`), so `awk`
-can pick them out.
+can pick them out. The command leaves the full-size pixels on disk, even with `--compare`.
+A successful inspection does not check the full-size image for damage.
 
 `--compare DIR` also compares the classic engine with FlexColor's own corrected preview stored
 in the file, prints the mean difference per channel and a histogram of differences, and writes

@@ -46,6 +46,7 @@ use flexdrum_imaging::document::{
     ExportOptions, Flavor, PixelEncoding, Rounding8, SaveOptions, ScanDocument,
 };
 use flexdrum_imaging::export::{ExportSpec, Format, OutputSharpening};
+use flexdrum_imaging::flexcolor_preview::{self, Comparison};
 use flexdrum_imaging::icc::{self, ColorOptions, GrayOutput, InputProfile, OutputSpace};
 use flexdrum_imaging::image::Image;
 use flexdrum_imaging::lut::{self, LutOptions};
@@ -1536,60 +1537,17 @@ fn credit(out: &Output, base: &Credit) -> Credit {
     }
 }
 
-/// Our classic render against FlexColor's own preview stored in the file, with both written
-/// to `dir` as TIFFs.
-struct Comparison {
-    /// Mean absolute difference per channel, in 8-bit levels.
-    mean: [f64; 3],
-    /// Percent of samples differing by 0-1, 2-4, 5-10, 11-25 and more than 25 levels.
-    hist: [f64; 5],
-    /// Mean signed difference (ours - FlexColor) per channel, in 8-bit levels.
-    signed: [f64; 3],
-    /// Mean signed difference per channel for each eighth of FlexColor's value (0-31, 32-63,
-    /// ...), None where fewer than 50 samples fall: which tones and which way we are off.
-    by_tone: [[Option<f64>; 8]; 3],
-}
-
 fn compare_previews(input: &Path, doc: &ScanDocument, dir: &Path) -> Result<Comparison> {
     std::fs::create_dir_all(dir)?;
     let (theirs, uncorrected) =
         ScanDocument::read_previews(input).map_err(|e| format!("{}: {e}", input.display()))?;
-    let reproduced = flexdrum_imaging::flexcolor_preview::reproduce(doc, &uncorrected);
+    let reproduced = flexcolor_preview::reproduce(doc, &uncorrected);
     match &reproduced.note {
         Some(n) => eprintln!("FlexColor for {:?} preview, {n}", reproduced.flavor),
         None => eprintln!("FlexColor for {:?} preview", reproduced.flavor),
     }
     let ours = reproduced.image;
-    let mut sum = [0f64; 3];
-    let mut hist = [0usize; 5];
-    let mut signed = [0f64; 3];
-    let mut tone = [[(0f64, 0usize); 8]; 3];
-    for (a, b) in ours
-        .data
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .zip(theirs.data.as_chunks::<3>().0.iter())
-    {
-        for c in 0..3 {
-            let s = i32::from(a[c] >> 6) - i32::from(b[c] >> 6);
-            signed[c] += f64::from(s);
-            let bin = &mut tone[c][usize::from(b[c] >> 11)];
-            bin.0 += f64::from(s);
-            bin.1 += 1;
-            let d = s.abs();
-            sum[c] += f64::from(d);
-            hist[match d {
-                0..=1 => 0,
-                2..=4 => 1,
-                5..=10 => 2,
-                11..=25 => 3,
-                _ => 4,
-            }] += 1;
-        }
-    }
-    let n = (ours.data.len() / 3) as f64;
-    let t = n * 3.0;
+    let comparison = flexcolor_preview::compare(&ours, &theirs)?;
     flexdrum_imaging::document::write_plain(
         &dir.join("preview-flexcolor.tif"),
         &theirs,
@@ -1605,12 +1563,7 @@ fn compare_previews(input: &Path, doc: &ScanDocument, dir: &Path) -> Result<Comp
         0.0,
     )?;
     eprintln!("wrote previews to {}", dir.display());
-    Ok(Comparison {
-        mean: sum.map(|v| v / n),
-        hist: hist.map(|h| h as f64 * 100.0 / t),
-        signed: signed.map(|v| v / n),
-        by_tone: tone.map(|bins| bins.map(|(s, k)| (k >= 50).then(|| s / k as f64))),
-    })
+    Ok(comparison)
 }
 
 /// A number for JSON, rounded to 4 decimals (an f32 would print as 0.4112217426300049).
@@ -1809,7 +1762,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             compare,
             json,
         } => {
-            let doc = open_doc(&input)?;
+            // Even --compare uses only the two preview images, never the full scan.
+            let doc = ScanDocument::open_unloaded(&input)
+                .map_err(|e| format!("{}: {e}", input.display()))?;
             let src = &doc.source;
             let compared = match &compare {
                 Some(dir) => Some(compare_previews(&input, &doc, dir)?),
@@ -1862,7 +1817,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     "frame": catalog.as_ref().map(|c| &c.frame),
                     "provenance": doc.provenance().map(|p| p.lines()),
                     "compare": compared.as_ref().map(|c| serde_json::json!({
-                        "mean_difference": c.mean.map(num),
+                        "mean_difference": c.channels.map(|e| num(e.mean)),
+                        "p99_difference": c.channels.map(|e| e.p99),
+                        "max_difference": c.channels.map(|e| e.max),
                         "within_1_percent": num(c.hist[0]),
                         "within_2_to_4_percent": num(c.hist[1]),
                         "within_5_to_10_percent": num(c.hist[2]),
@@ -1944,7 +1901,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if let Some(c) = compared {
                 println!(
                     "compare   mean |ours - FlexColor| per channel (8-bit levels): R {:.2} G {:.2} B {:.2}",
-                    c.mean[0], c.mean[1], c.mean[2]
+                    c.channels[0].mean, c.channels[1].mean, c.channels[2].mean
                 );
                 println!(
                     "          samples within 1: {:.1}%, 2-4: {:.1}%, 5-10: {:.1}%, 11-25: {:.1}%, >25: {:.1}%",
