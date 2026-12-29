@@ -214,7 +214,8 @@ impl Workspace {
                 let setup = self.start_setup(self.film, self.roll_ui.stock());
                 let cm = Some(size_cm(&image, info.plan.dpi));
                 let req = FitRequest::auto(self.engine);
-                // Fitted on the view, as scans are and as Auto does: Auto then changes nothing.
+                // Keep the measurement grid independent of the working-view size.
+                let auto_preview = flexdrum_imaging::scanner_auto::Preview::from_linear(&image);
                 let view = Arc::new(image.downscale(self.settings.performance.working_side()));
                 let setting = setups::start(setup.as_deref(), self.film, self.engine, |s| {
                     finish::fit(s.clone(), &view, cm, Some(frame.name), req)
@@ -259,6 +260,7 @@ impl Workspace {
                     doc,
                     view,
                 );
+                d.auto_preview = Some(auto_preview);
                 d.set_view_turns(view_turns);
                 // The finished live frame stands in until the real render lands (no blank flash).
                 if let Some(l) = self.live.take().filter(|l| l.received >= l.total) {

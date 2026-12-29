@@ -190,7 +190,27 @@ impl Workspace {
         } else {
             develop::auto_correct_frame
         };
-        let mut out = auto(s, self.docs[i].view(), area, hints);
+        let d = &self.docs[i];
+        let mut out =
+            if develop::engine(s) == EngineKind::Classic && d.doc().source.device_type == 1 {
+                // Camera-back files use histogram Auto. A photographed film
+                // negative is a virtual scanner input, not a camera back.
+                let mut adjusted = s.clone();
+                let input = match area {
+                    Some(r) => tone::crop(d.view(), r).downscale(1024),
+                    None => d.view().downscale(1024),
+                };
+                flexdrum_imaging::pipeline::auto_levels(&mut adjusted.correction, &input);
+                adjusted
+            } else if develop::engine(s) == EngineKind::Classic
+                && let Some(preview) = &d.auto_preview
+            {
+                let mut adjusted = s.clone();
+                preview.apply(&mut adjusted.correction, area);
+                adjusted
+            } else {
+                auto(s, self.docs[i].view(), area, hints)
+            };
         // Levels that were off are on again, as after any edit of them, so that the fit shows.
         if develop::engine(&out) == EngineKind::Classic && !out.correction.apply_histogram() {
             out.correction.apply_histogram = Some(true);

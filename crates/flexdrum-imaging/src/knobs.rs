@@ -118,7 +118,7 @@ pub enum Format {
     Ev,
     Fixed2,
     Signed3,
-    /// FlexColor's Auto %: a clip percentage above 0, 0.8 % at 0, none at -1, headroom below.
+    /// FlexColor scanner Auto: a signed offset as a percentage of the input range.
     AutoPct,
     /// Microns on the film.
     Microns,
@@ -134,16 +134,11 @@ impl Format {
     pub fn show(self, v: f32) -> String {
         match self {
             Format::Integer => format!("{v:.0}"),
-            Format::Percent => format!("{v:.0}%"),
+            Format::Percent | Format::AutoPct => format!("{v:.0}%"),
             Format::TenthsPx => format!("{:.1} px", v / 10.0),
             Format::Ev => format!("{v:+.2} EV"),
             Format::Fixed2 => format!("{v:.2}"),
             Format::Signed3 => format!("{v:+.3}"),
-            Format::AutoPct => match v.round() as i64 {
-                0 => "0.8%".into(),
-                -1 => "0%".into(),
-                n => format!("{n}%"),
-            },
             Format::Microns => format!("{v:.0} \u{b5}m"),
             Format::Fixed1Pct => format!("{v:.1}%"),
             Format::Kelvin => format!("{v:.0} K"),
@@ -160,7 +155,11 @@ impl Format {
     /// so it can be edited and typed back (issue 749).
     pub fn edit_text(self, v: f32) -> String {
         match self {
-            Format::Integer | Format::Percent | Format::Microns | Format::Kelvin => {
+            Format::Integer
+            | Format::Percent
+            | Format::AutoPct
+            | Format::Microns
+            | Format::Kelvin => {
                 format!("{v:.0}")
             }
             Format::TenthsPx => format!("{:.1}", v / 10.0),
@@ -169,11 +168,6 @@ impl Format {
             Format::Signed3 => format!("{v:+.3}"),
             Format::Fixed1Pct => format!("{v:.1}"),
             Format::SignedInt => format!("{:.0}", v.round()),
-            Format::AutoPct => match v.round() as i64 {
-                0 => "0.8".into(),
-                -1 => "0".into(),
-                n => n.to_string(),
-            },
         }
     }
 
@@ -201,12 +195,8 @@ impl Format {
         let (number, unit) = t.split_at(end);
         let unit = unit.trim().to_ascii_lowercase();
         if self == Format::AutoPct {
-            // The shown numbers, not the stored ones: "0.8 %" is 0, "0 %" is -1.
-            let v: f32 = number.parse().ok()?;
             return match unit.as_str() {
-                "" | "%" if v == 0.0 => Some(-1.0),
-                "" | "%" if v > 0.0 && v < 1.0 => Some(0.0),
-                "" | "%" => Some(v),
+                "" | "%" => number.parse::<i64>().ok().map(|v| v as f32),
                 _ => None,
             };
         }
@@ -1295,14 +1285,17 @@ mod tests {
         assert_eq!(Format::Kelvin.parse("6,500 K"), Some(6500.0));
         assert_eq!(Format::Signed3.parse("0,125"), Some(0.125));
         for (text, v) in [
-            ("0.8", 0.0),
-            ("0", -1.0),
+            ("0", 0.0),
+            ("-1%", -1.0),
             ("-20%", -20.0),
             ("-5", -5.0),
             ("3 %", 3.0),
         ] {
             assert_eq!(Format::AutoPct.parse(text), Some(v), "{text}");
         }
+        assert_eq!(Format::AutoPct.show(0.0), "0%");
+        assert_eq!(Format::AutoPct.show(-1.0), "-1%");
+        assert_eq!(Format::AutoPct.parse("0.8%"), None);
         assert_eq!(Format::AutoPct.parse("3 px"), None);
         assert_eq!(Format::Integer.parse("abc"), None);
         assert_eq!(Format::Integer.parse("12 apples"), None);

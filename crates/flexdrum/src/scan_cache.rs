@@ -2,7 +2,7 @@
 //! focus measurements. Both need the whole scan, so they are made in one go when a scan lands
 //! ([`land`]) and kept in the cache folder ([`flexdrum_library::Cache`]) keyed by the scan data
 //! hash the library keeps for the file. Opening a scan whose entry is there ([`open`]) reads a
-//! few tags and the entry, and leaves the full pixels in the file until something asks for them
+//! few tags, the Auto preview and the entry, and leaves the full pixels in the file until something asks for them
 //! ([`flexdrum_imaging::document::ScanDocument::image`]).
 //!
 //! An entry is trusted only under its key: the library knows the hash only for the file as it
@@ -35,13 +35,15 @@ pub struct Shown {
     pub doc: ScanDocument,
     /// The working copy, `view_side` pixels on its long side.
     pub view: Arc<Image>,
+    /// The uncorrected scanner samples used by interactive Classic Auto.
+    pub auto_preview: Option<flexdrum_imaging::scanner_auto::Preview>,
     /// Focus measurements, when made (always on landing) or found in the cache.
     pub focus: Option<Arc<Focus>>,
 }
 
 /// A received scan, finished: its view, its setting fitted on the view (not the full scan), its
-/// focus measured and its document built. Reads the full scan twice (the view's downscale and
-/// the focus map), where it used to read it four times.
+/// focus measured and its document built. Auto has its own fixed preview so it
+/// uses the same pixels before and after a native 3F save.
 pub fn land(
     image: Image,
     details: &ScanDetails,
@@ -53,11 +55,13 @@ pub fn land(
     let view = image.downscale(view_side);
     let setting = look.fit(&view, size_cm(&image, details.dpi as f32));
     let focus = Focus::measure(&image, &view);
+    let auto_preview = Some(flexdrum_imaging::scanner_auto::Preview::from_linear(&image));
     let doc = finish_scan(image, details, ScanLook::Fitted(setting), Some(plan), now);
     Shown {
         doc,
         view: Arc::new(view),
         focus: Some(Arc::new(focus)),
+        auto_preview,
     }
 }
 
@@ -124,13 +128,21 @@ impl Store {
 }
 
 /// Opens the scan at `path` (a 3F, or a TIFF of scan data). With its entry in `store`, only the
-/// tags and the entry are read and the pixels stay in the file; otherwise the whole file is
+/// tags, the Auto preview and the cache entry are read. Otherwise the whole file is
 /// read and the view made from it.
 pub fn open(
     path: &Path,
     store: Option<&Store>,
     view_side: usize,
 ) -> flexdrum_imaging::Result<Shown> {
+    // A file without the scanner preview can still use its ordinary view.
+    let preview = |doc: &ScanDocument| {
+        if doc.source.device_type == 1 {
+            None
+        } else {
+            flexdrum_imaging::scanner_auto::Preview::read_3f(path)
+        }
+    };
     if let Some(store) = store
         && let Some(key) = store.key(path, view_side)
         && let Ok(doc) = ScanDocument::open_unloaded(path)
@@ -138,6 +150,7 @@ pub fn open(
     {
         let focus = store.focus(&key, &doc, &view);
         return Ok(Shown {
+            auto_preview: preview(&doc),
             doc,
             view: Arc::new(view),
             focus,
@@ -146,6 +159,7 @@ pub fn open(
     let doc = workflow::open_scan_file(path)?;
     let view = Arc::new(doc.image.load()?.downscale(view_side));
     Ok(Shown {
+        auto_preview: preview(&doc),
         doc,
         view,
         focus: None,
