@@ -154,7 +154,7 @@ impl Rounding8 {
 /// `v.round().clamp(0.0, 16383.0) as u16`, without the call to the C library that `f32::round`
 /// is on x86 (its baseline has no rounding instruction). For the per-pixel loops.
 #[inline]
-pub(crate) fn round14(v: f32) -> u16 {
+pub fn round14(v: f32) -> u16 {
     let v = v.clamp(0.0, 16383.0);
     let i = v as i32;
     (i + i32::from(v - i as f32 >= 0.5)) as u16

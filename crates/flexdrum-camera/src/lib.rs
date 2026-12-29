@@ -4,16 +4,21 @@
 //! The camera's white level stands in for open light. These are relative camera
 //! samples, with no measured transform to a particular scanner or densitometer.
 
-use std::path::Path;
+mod balance;
+mod border;
+
+use std::{path::Path, sync::Arc};
 
 use flexdrum_imaging::{
     Error, Result,
     density::FULL_SCALE,
     develop::{self, EngineKind, Film},
     document::{DateTime, SOFTWARE, ScanDocument, SourceInfo, flexdrum_metadata},
+    icc::{ColorOptions, InputProfile, OutputSpace},
     image::Image,
     metadata::{CAMERA_MAKE, CAMERA_MODEL, UNSPECIFIED_DEVICE_TYPE},
     orient::Orient,
+    settings::ImageSetting,
     workflow::{default_setting, image_from_transmittance},
 };
 use rawler::{
@@ -31,7 +36,7 @@ use rawler::{
 /// Opens an integer Bayer NEF, CR2, CR3 or ARW in memory, with an editable Classic
 /// color negative setting. The original file is only read. No 3F or sidecar is made.
 pub fn open_negative(path: &Path) -> Result<ScanDocument> {
-    open(path, [1.; 3])
+    open(path, [1.; 3], None)
 }
 
 /// Two measurements of clear, processed film, in linear RGB as fractions of full scale.
@@ -65,14 +70,45 @@ impl FilmBaseMatch {
 /// fitting Classic. This preserves density relative to the base up to clipping at full
 /// scale. It cannot correct uneven lighting or differences in spectral sensitivity.
 pub fn open_negative_with_base(path: &Path, base: FilmBaseMatch) -> Result<ScanDocument> {
-    open(path, base.gains()?)
+    open(path, base.gains()?, None)
 }
 
-fn open(path: &Path, gains: [f32; 3]) -> Result<ScanDocument> {
+/// Fit a camera negative to the picture between two clear film edges, when found.
+/// Keep the entire capture. If the edges are uncertain, use the regular camera fit.
+/// Optional camera tables map log transmission to log transmission before inversion.
+/// Use the log encoding of [the scanner LUT](flexdrum_imaging::lut) on both sides.
+/// In the table directory, the camera make and model joined by an underscore
+/// select a .cube file. Replace punctuation and spaces with underscores, except
+/// for hyphens. An unmatched camera uses default.cube if present.
+pub fn open_negative_balanced(
+    path: &Path,
+    input: Arc<InputProfile>,
+    tables: Option<&Path>,
+) -> Result<ScanDocument> {
+    // Make the clipping decision in one fixed output space. Changing export
+    // preferences must not change the underlying negative on the next open.
+    let color = ColorOptions {
+        rgb: OutputSpace::Srgb,
+        input: Some(input),
+        ..Default::default()
+    };
+    open(path, [1.; 3], Some((&color, tables)))
+}
+
+fn open(
+    path: &Path,
+    gains: [f32; 3],
+    automatic: Option<(&ColorOptions, Option<&Path>)>,
+) -> Result<ScanDocument> {
     // Some decoder errors (including broken metadata) are panics in Rawler.
-    let (image, orientation, make, model) = std::panic::catch_unwind(|| read(path, gains))
-        .map_err(|_| Error::Format("Cannot decode the camera RAW file".into()))??;
-    document(image, orientation, make, model)
+    let (mut image, orientation, make, model) =
+        std::panic::catch_unwind(|| read(path, gains))
+            .map_err(|_| Error::Format("Cannot decode the camera RAW file".into()))??;
+    let fit = match automatic {
+        Some((color, tables)) => balance::apply(&mut image, color, tables, &make, &model)?,
+        None => None,
+    };
+    document(image, orientation, make, model, fit)
 }
 
 fn read(path: &Path, gains: [f32; 3]) -> Result<(Image, Orient, String, String)> {
@@ -186,18 +222,23 @@ fn document(
     orientation: Orient,
     make: String,
     model: String,
+    fit: Option<ImageSetting>,
 ) -> Result<ScanDocument> {
-    // Film edges and the holder can dominate Auto. Leave 5% per edge out of
-    // the initial fit, keeping every pixel of the camera crop in the document.
-    let view = image.downscale(1024);
-    let (x, y) = (view.width / 20, view.height / 20);
-    let picture = view.cut((x, y, view.width - 2 * x, view.height - 2 * y));
-    let setting = develop::fit(
-        default_setting(Film::ColorNegative),
-        EngineKind::Classic,
-        &picture,
-        true,
-    )?;
+    let setting = if let Some(s) = fit {
+        s
+    } else {
+        // Film edges and the holder can dominate Auto. Leave 5% per edge out of
+        // the initial fit, keeping every pixel of the camera crop in the document.
+        let view = image.downscale(1024);
+        let (x, y) = (view.width / 20, view.height / 20);
+        let picture = view.cut((x, y, view.width - 2 * x, view.height - 2 * y));
+        develop::fit(
+            default_setting(Film::ColorNegative),
+            EngineKind::Classic,
+            &picture,
+            true,
+        )?
+    };
 
     // Film resolution and scanner noise are unknown. Device type 2 is unspecified:
     // type 1 would require a native FlexColor camera capture block.
@@ -344,8 +385,15 @@ mod tests {
         for y in 0..60 {
             bordered.row_mut(y)[..15].fill(0);
         }
-        let doc = document(bordered.clone(), orient(6), "Test".into(), "Camera".into()).unwrap();
-        let control = document(image, orient(1), "Test".into(), "Camera".into()).unwrap();
+        let doc = document(
+            bordered.clone(),
+            orient(6),
+            "Test".into(),
+            "Camera".into(),
+            None,
+        )
+        .unwrap();
+        let control = document(image, orient(1), "Test".into(), "Camera".into(), None).unwrap();
         let setting = doc.current();
         assert_eq!(develop::film(&setting), Film::ColorNegative);
         assert_eq!(develop::engine(&setting), EngineKind::Classic);
