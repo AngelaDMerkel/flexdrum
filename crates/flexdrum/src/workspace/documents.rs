@@ -306,16 +306,19 @@ impl Workspace {
                 let tables = std::env::var_os("FLEXDRUM_CAMERA_LUT_DIR").map(PathBuf::from);
                 let doc =
                     flexdrum_camera::open_negative_balanced(&source, input, tables.as_deref())?;
-                let view = std::sync::Arc::new(doc.image.load()?.downscale(side));
-                Ok((doc, view))
+                let image = doc.image.load()?;
+                let view = std::sync::Arc::new(image.downscale(side));
+                let preview = flexdrum_imaging::scanner_auto::Preview::from_linear(&image);
+                Ok((doc, view, preview))
             },
             move |w, result, cx| match result {
-                Ok((doc, view)) => {
+                Ok((doc, view, preview)) => {
                     // A resident scan with no 3F path cannot be saved in place, cached as a
                     // 3F or linked to exports. Save asks for a separate file.
                     let mut d =
                         Doc::with_view(w.alloc_doc(), name, Kind::Scan { path: None }, doc, view);
                     d.camera_source = Some(path);
+                    d.auto_preview = Some(preview);
                     d.opened = true;
                     w.docs.push(d);
                     w.set_mode(super::mode::OPENED, cx);

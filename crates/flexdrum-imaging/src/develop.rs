@@ -396,7 +396,7 @@ fn fit_negative(
 
 /// FlexColor's Auto Corrections on `region` of `image` (fractions of it; None for all of it):
 /// the automatic part of a fit done again, every other adjustment kept. The classic engine gets
-/// Highlight and Shadow from the region's histogram, with the setting's Auto % and cast choices
+/// Highlight and Shadow from local extrema on the preview, with the setting's Auto % and cast choices
 /// (§I.3); Print and Flat get the film base (from the rebate when `hints` have it) and the
 /// region's density ranges, keeping exposure, balance, contrast, tone and crosstalk (a fit of the
 /// region alone leaves any roll).
@@ -431,17 +431,9 @@ fn auto_fit(
 ) -> ImageSetting {
     let mut out = s.clone();
     match choice(s) {
-        EngineChoice::Classic => match region {
-            Some(r) => {
-                let area = crate::tone::crop(image, r).downscale(1024);
-                pipeline::auto_levels(&mut out.correction, &area);
-            }
-            None => {
-                let preview = image.downscale(1024);
-                let source = levels_source(&preview, film(s), hints);
-                pipeline::auto_levels(&mut out.correction, &source);
-            }
-        },
+        EngineChoice::Classic => {
+            crate::scanner_auto::Preview::from_linear(image).apply(&mut out.correction, region);
+        }
         EngineChoice::Modern(old) => {
             let preview = image.downscale(1024);
             let owned;
