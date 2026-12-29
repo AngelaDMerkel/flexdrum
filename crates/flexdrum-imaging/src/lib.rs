@@ -46,6 +46,7 @@ pub mod repair;
 pub mod resolve;
 pub mod roll;
 pub mod roundtrip;
+pub mod scanner_auto;
 pub mod setups;
 pub mod sharpen;
 pub mod sharpness;
