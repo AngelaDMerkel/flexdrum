@@ -297,12 +297,15 @@ impl Workspace {
             Task::new("Opening", name.clone()).status(t!("library-opening", name = name.as_str()));
         let side = self.settings.performance.working_side();
         let source = path.clone();
+        let input = self.input_profile.clone();
         self.run_task(
             task,
             cx,
             move || -> flexdrum_imaging::Result<_> {
                 let _held = held;
-                let doc = flexdrum_camera::open_negative(&source)?;
+                let tables = std::env::var_os("FLEXDRUM_CAMERA_LUT_DIR").map(PathBuf::from);
+                let doc =
+                    flexdrum_camera::open_negative_balanced(&source, input, tables.as_deref())?;
                 let view = std::sync::Arc::new(doc.image.load()?.downscale(side));
                 Ok((doc, view))
             },
