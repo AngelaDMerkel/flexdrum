@@ -58,7 +58,9 @@ impl Params {
         source: Source,
     ) -> Params {
         let mut sigma2 = 0.0;
-        if scale > 0.8 && c.apply_color_noise.unwrap_or(true) {
+        // Compare at the precision of the original threshold. An 80% preview
+        // has scale 0.8_f32, which is just above 0.8_f64.
+        if f64::from(scale) > 0.8 && c.apply_color_noise.unwrap_or(true) {
             sigma2 = c.color_noise_radius.unwrap_or(0) as i32 as f32 / 10.0;
         }
         let mut s = scale.min(1.0);
@@ -231,7 +233,11 @@ pub fn amount_table(amount: i32, dark_limit: u16, mirror: bool) -> Vec<i32> {
     let g = (amount as f32 + 100.0) * 6.1035156e-05;
     let dc = (f32::from(dark_limit) + 0.0).min(16383.0);
     let k = (1.6384e6 / (amount + 100) as f32).clamp(1000.0, 10000.0);
-    let e = 16383.0 - dc;
+    // FlexColor computes the upper coefficient in double precision, then
+    // evaluates the curve in single precision. Rounding earlier can change the
+    // amount by one percentage point at an integer boundary.
+    let e = 16383.0 - f64::from(dc);
+    let upper = ((f64::from(16383.0_f32 - k) - 3.0 * e) / (e * e)) as f32;
     let mut v: i16 = 0;
     while (v as f32) < dc {
         let x = v as f32;
@@ -245,7 +251,7 @@ pub fn amount_table(amount: i32, dark_limit: u16, mirror: bool) -> Vec<i32> {
     }
     for i in (dc as i32)..16384 {
         let x = i as f32 - dc;
-        let f = (((16383.0 - k) - e * 3.0) / (e * e)) * x * x + x * 3.0 + k;
+        let f = upper * x * x + x * 3.0 + k;
         tab[i as usize] = if f <= 0.0 || f >= 16384.0 {
             amount
         } else {
@@ -569,6 +575,17 @@ mod tests {
     }
 
     #[test]
+    fn upper_amount_curve_rounds_once_before_evaluation() {
+        // Samples on both sides of a truncation boundary, including the
+        // reversed lookup for color negatives.
+        assert_eq!(amount_table(442, 640, false)[3893], 275);
+        assert_eq!(amount_table(791, 64, true)[16383 - 6259], 740);
+        let no_dark_limit = amount_table(990, 0, false);
+        assert_eq!(no_dark_limit[2629], 465);
+        assert_eq!(no_dark_limit[5540], 844);
+    }
+
+    #[test]
     fn noise_table_ramps_to_the_limit() {
         assert!(noise_table(0).iter().all(|&v| v == 255));
         // Limit 20: N = 1280, ramp width max(320, 128) = 320.
@@ -578,6 +595,24 @@ mod tests {
         assert_eq!(t[1120], 127);
         assert_eq!(t[1279], 254);
         assert_eq!(t[1280], 255);
+    }
+
+    #[test]
+    fn color_noise_starts_at_the_first_scale_above_the_double_threshold() {
+        let luts = [(), (), ()].map(|_| Vec::new());
+        let sigma = |scale, enabled| {
+            let c = ImageCorrection {
+                film_type: Some(1),
+                color_noise_radius: Some(25),
+                apply_color_noise: Some(enabled),
+                ..Default::default()
+            };
+            Params::new(&c, &luts, None, 0.0, scale, Source::File).sigma2
+        };
+        assert_eq!(sigma(0.8_f32.next_down(), true), 0.0);
+        assert_eq!(sigma(0.8, true), 2.5);
+        assert_eq!(sigma(0.8_f32.next_up(), true), 2.5);
+        assert_eq!(sigma(0.8, false), 0.0);
     }
 
     #[test]
