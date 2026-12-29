@@ -10,7 +10,8 @@
 //! * [`DngContent::Scan`]: the calibrated linear scan as it is. For slides that is a positive;
 //!   for negatives a raw negative that the editor (or a plugin such as Negative Lab Pro) inverts.
 //!   BlackLevel is the calibration pedestal (35) and WhiteLevel the 14-bit clip (16383), so the
-//!   samples are written unscaled. Color matrices come from the scanner profile.
+//!   samples are written unscaled. Color matrices come from the scanner profile. Camera scans
+//!   already have black subtracted and use approximate sRGB primaries.
 //! * [`DngContent::LinearPositive`]: negatives only. The Flat/Print engine's density
 //!   normalization turned back into scene-linear light ([`NegativeParams::linear_positive`]),
 //!   before any print curve, in the engines' sRGB working space.
@@ -229,34 +230,43 @@ fn plan(doc: &ScanDocument, opts: &DngOptions) -> Result<Plan> {
     }
     Ok(match content {
         DngContent::Scan => {
-            let input = opts.input.clone().unwrap_or_else(InputProfile::default_848);
-            let LinearMatrix {
-                to_xyz,
-                fitted,
-                mean_delta_e,
-            } = input.linear_matrix()?;
-            let profile_name = if fitted {
-                format!("Flexdrum matrix from {}", input.name())
+            let camera = metadata::is_camera_scan(doc);
+            let black = if camera { 0 } else { PEDESTAL as u32 };
+            let (to_xyz, profile_name, input) = if camera {
+                (
+                    SRGB_TO_XYZ_D50,
+                    "Flexdrum approximate (sRGB primaries)".into(),
+                    None,
+                )
             } else {
-                notes.push(format!(
-                    "no scanner profile found; color matrices use {}",
-                    input.name()
-                ));
-                "Flexdrum approximate (sRGB primaries)".into()
+                let input = opts.input.clone().unwrap_or_else(InputProfile::default_848);
+                let LinearMatrix {
+                    to_xyz,
+                    fitted,
+                    mean_delta_e,
+                } = input.linear_matrix()?;
+                let name = if fitted {
+                    log::info!(
+                        "DNG matrix from {}: mean Delta E {mean_delta_e:.1}",
+                        input.name()
+                    );
+                    format!("Flexdrum matrix from {}", input.name())
+                } else {
+                    notes.push(format!(
+                        "no scanner profile found; color matrices use {}",
+                        input.name()
+                    ));
+                    "Flexdrum approximate (sRGB primaries)".into()
+                };
+                (to_xyz, name, Some(input.used()))
             };
-            if fitted {
-                log::info!(
-                    "DNG matrix from {}: mean Delta E {mean_delta_e:.1}",
-                    input.name()
-                );
-            }
             // Negatives: the film base is the neutral, so the orange mask renders gray, the first
             // step of every inversion workflow.
             let neutral = match film {
                 Film::ColorNegative | Film::BwNegative => {
                     let base = negative_params(doc)?.base;
-                    let open = base
-                        .map(|b| (f64::from(b) * f64::from(CLIP) - f64::from(PEDESTAL)).max(1.0));
+                    let open =
+                        base.map(|b| (f64::from(b) * f64::from(CLIP) - f64::from(black)).max(1.0));
                     let max = open.iter().copied().fold(0.0, f64::max);
                     open.map(|v| v / max)
                 }
@@ -265,14 +275,14 @@ fn plan(doc: &ScanDocument, opts: &DngOptions) -> Result<Plan> {
             Plan {
                 content,
                 samples: Samples::Scan,
-                black: PEDESTAL as u32,
+                black,
                 white: u32::from(CLIP),
                 baseline_exposure: baseline_exposure(white_target(doc)),
                 neutral,
                 forward: to_xyz,
                 profile_name,
                 notes,
-                input: Some(input.used()),
+                input,
             }
         }
         DngContent::LinearPositive => {
@@ -416,10 +426,8 @@ pub fn export(doc: &ScanDocument, path: &Path, opts: &DngOptions) -> Result<DngR
     let p = plan(doc, opts)?;
     let (w, h) = develop::oriented_size(doc.scan_size(), &setting);
 
-    // "Imacon Flextight 848" from the scanner's inquiry data: the maker goes in Make. The
-    // scanner stays the camera of a DNG (raw editors key profiles on it); the roll's camera goes
-    // to XMP (`metadata`).
-    let (_, model) = metadata::scanner_make_model(doc);
+    // Raw editors key profiles on the digitizing device. The film camera goes to XMP.
+    let (make, model) = metadata::scanner_make_model(doc);
     let meta = ExportMeta::credited(ExportMeta::of(doc, opts.gps), doc, opts.gps, &opts.credit);
     let meta = meta.map(|m| m.with_input(doc, p.input.as_ref()));
 
@@ -483,14 +491,14 @@ pub fn export(doc: &ScanDocument, path: &Path, opts: &DngOptions) -> Result<DngR
     let color_matrix = invert(&p.forward);
     let mut ifd0 = vec![
         Entry::longs(o, tiff::tag::NEW_SUBFILE_TYPE, &[1]),
-        Entry::ascii(tiff::tag::MAKE, "Hasselblad"),
+        Entry::ascii(tiff::tag::MAKE, &make),
         Entry::ascii(tiff::tag::MODEL, &model),
         Entry::shorts(o, tiff::tag::ORIENTATION, &[1]),
         Entry::ascii(tiff::tag::SOFTWARE, SOFTWARE),
         Entry::ascii(tiff::tag::DATE_TIME, &dng_datetime(doc.source.created)),
         Entry::bytes(tag::DNG_VERSION, ty::BYTE, vec![1, 4, 0, 0]),
         Entry::bytes(tag::DNG_BACKWARD_VERSION, ty::BYTE, vec![1, 1, 0, 0]),
-        Entry::ascii(tag::UNIQUE_CAMERA_MODEL, &format!("Hasselblad {model}")),
+        Entry::ascii(tag::UNIQUE_CAMERA_MODEL, &format!("{make} {model}")),
         matrix_entry(o, tag::COLOR_MATRIX_1, &color_matrix),
         matrix_entry(o, tag::FORWARD_MATRIX_1, &p.forward),
         Entry::shorts(o, tag::CALIBRATION_ILLUMINANT_1, &[D50_ILLUMINANT]),

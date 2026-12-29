@@ -198,6 +198,52 @@ fn scan_dng_structure_and_pixels() {
 }
 
 #[test]
+fn camera_negative_keeps_its_device_and_black_level_after_a_3f_save() {
+    use flexdrum_imaging::document::{Flavor, SOFTWARE, flexdrum_metadata};
+    use flexdrum_imaging::icc::SRGB_TO_XYZ_D50;
+    use flexdrum_imaging::metadata::{CAMERA_MAKE, CAMERA_MODEL, UNSPECIFIED_DEVICE_TYPE};
+
+    let mut d = negative_doc(EVEN_GRAY);
+    d.source.device_type = UNSPECIFIED_DEVICE_TYPE;
+    let mut meta = flexdrum_metadata(0., SOFTWARE);
+    meta.extra.insert(CAMERA_MAKE.into(), "Nikon".into());
+    meta.extra.insert(CAMERA_MODEL.into(), "Z 8".into());
+    d.settings.metadata = Some(meta);
+    d.dpi = 0.;
+    let mut opts = DngOptions::default();
+    opts.credit.byline = Some("Photographer".into());
+    let scan = temp("camera.fff");
+    let path = temp("camera.dng");
+    for (flavor, make, model) in [
+        (Flavor::Flexdrum, "Nikon", "Z 8"),
+        (Flavor::FlexColor, "Unknown", "camera"),
+    ] {
+        d.save(&scan, flavor).unwrap();
+        let reopened = ScanDocument::open(&scan).unwrap();
+        let report = reopened.export_dng(&path, &opts).unwrap();
+        let (main, raw, data, _) = read(&path);
+        assert_eq!(data, reopened.image.load().unwrap().data);
+        assert_eq!(raw.uints(O, dng::tag::BLACK_LEVEL), Some(vec![0; 3]));
+        assert_eq!(report.forward_matrix, SRGB_TO_XYZ_D50);
+        let device = format!("{make} {model}");
+        for (key, expected) in [
+            (tag::MAKE, make),
+            (tag::MODEL, model),
+            (dng::tag::UNIQUE_CAMERA_MODEL, device.as_str()),
+        ] {
+            let bytes = format!("{expected}\0");
+            assert_eq!(main.get(key).unwrap().bytes, bytes.as_bytes());
+        }
+        let xmp = std::str::from_utf8(&main.get(tag::XMP).unwrap().bytes).unwrap();
+        assert!(xmp.contains(&format!(
+            "<AnalogExif:Scanner>{device}</AnalogExif:Scanner>"
+        )));
+    }
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&scan).ok();
+}
+
+#[test]
 fn raw_negative_neutral_is_the_film_base() {
     let d = negative_doc(EVEN_GRAY);
     let path = temp("negative.dng");

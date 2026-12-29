@@ -13,10 +13,9 @@
 //!   number, stock type, box speed, EI, push/pull, development temperature, dates, notes).
 //! * IPTC-IIM for older readers: caption, keywords, by-line, copyright, date created.
 //!
-//! The scanner is never the camera: rendered exports name it in `AnalogExif:Scanner`. A DNG keeps
-//! the scanner in Make, Model and UniqueCameraModel, because raw editors pick color profiles and
-//! defaults by those tags; the film camera, lens and speed go to XMP only there (Flexdrum's
-//! namespace), so an editor never mistakes a scan for a camera raw of a Nikon F3 at ISO 800.
+//! Rendered exports name the digitizing device in `AnalogExif:Scanner`. A DNG keeps that device
+//! in Make, Model and UniqueCameraModel, because raw editors pick color profiles and defaults
+//! by those tags. The film camera, lens and speed go to XMP only there (Flexdrum's namespace).
 
 use crate::ScanDocumentExt;
 use crate::catalog::{Catalog, Resolved};
@@ -28,6 +27,12 @@ use crate::tiff::{ByteOrder, Entry, tag, ty};
 /// Flexdrum's XMP namespace and prefix.
 pub const FLEXDRUM_NS: &str = "https://github.com/narrowstacks/flexdrum/ns/xmp/1.0/";
 pub const ANALOGEXIF_NS: &str = "http://analogexif.sourceforge.net/ns#";
+
+/// A camera scan has neither scanner data (0) nor a FlexColor camera capture block (1).
+pub const UNSPECIFIED_DEVICE_TYPE: i16 = 2;
+/// The camera that digitized the film. The roll records the camera that exposed it.
+pub const CAMERA_MAKE: &str = "CameraMake";
+pub const CAMERA_MODEL: &str = "CameraModel";
 
 mod exif_tag {
     pub const EXPOSURE_TIME: u16 = 0x829A;
@@ -100,9 +105,30 @@ pub struct ExportMeta {
     pub merge_into: Option<String>,
 }
 
-/// The scanner's maker and model from the scan's metadata, with any "Hasselblad "/"Imacon "
-/// prefix moved out of the model.
+/// The strict 3F flavor drops the camera tags but keeps the source info.
+pub(crate) fn is_camera_scan(doc: &ScanDocument) -> bool {
+    doc.source.device_type == UNSPECIFIED_DEVICE_TYPE
+        && doc.source.application.starts_with("Flexdrum ")
+}
+
+/// The device that digitized the film, with any "Hasselblad "/"Imacon " prefix moved
+/// out of a scanner model.
 pub fn scanner_make_model(doc: &ScanDocument) -> (String, String) {
+    if is_camera_scan(doc) {
+        let value = |key: &str| {
+            doc.settings
+                .metadata
+                .as_ref()?
+                .extra
+                .get(key)?
+                .as_string()
+                .filter(|s| !s.is_empty())
+        };
+        return (
+            value(CAMERA_MAKE).unwrap_or("Unknown").into(),
+            value(CAMERA_MODEL).unwrap_or("camera").into(),
+        );
+    }
     let model = doc
         .settings
         .metadata
