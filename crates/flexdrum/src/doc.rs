@@ -939,6 +939,11 @@ impl OpenDoc {
         self.gesture.is_some()
     }
 
+    /// The settings at pointer down, before any rounded slider updates.
+    pub fn gesture_start(&self) -> Option<&ImageSetting> {
+        self.gesture.as_ref()
+    }
+
     /// Whether the gesture under way changes the dust repair (the Dust sliders), not only the
     /// look after it. Once it did, it does until it ends, also back at the value it started from.
     pub fn gesture_changes_dust(&mut self) -> bool {
