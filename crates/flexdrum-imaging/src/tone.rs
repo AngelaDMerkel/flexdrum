@@ -14,8 +14,8 @@ use crate::settings::{CurvePoint, FilmType, Gradation, ImageCorrection, ImageSet
 
 /// Highest level in FlexColor's 8-bit units (`SetHighlight(c, v)` stores `v << 6`).
 pub const LEVEL_MAX: i64 = 255;
-/// FlexColor's pickers keep Highlight and Shadow this many 8-bit steps apart.
-const PICK_GAP: i64 = 10;
+/// The tools keep Highlight and Shadow this many 8-bit steps apart.
+const LEVEL_GAP: i64 = 10;
 /// Gradation curves per setting: master, R, G, B, C, M, Y (`eColorType` 0..6).
 pub const CURVES: usize = 7;
 /// FlexColor's `CPointCurve` holds at most this many points.
@@ -49,66 +49,98 @@ pub(crate) fn enable(flag: &mut Option<bool>) {
     }
 }
 
-/// The level of `end` for channel `ch` (0 all, 1..3 R, G, B), 0..255. For all channels: the
-/// darkest shadow or the lightest highlight of the three.
-pub fn level(c: &ImageCorrection, ch: usize, end: End) -> i64 {
-    let v = match end {
+fn levels(c: &ImageCorrection, end: End) -> [i64; 4] {
+    match end {
         End::Shadow => c.shadow4(),
         End::Highlight => c.highlight4(),
-    };
-    let v8 = |i: usize| (v[i] >> 6).clamp(0, LEVEL_MAX);
-    match (ch, end) {
-        (0, End::Shadow) => (1..4).map(v8).min().unwrap_or(0),
-        (0, End::Highlight) => (1..4).map(v8).max().unwrap_or(LEVEL_MAX),
-        (i, _) => v8(i.min(3)),
     }
 }
 
-/// Sets a level (see [`level`]); for all channels the three move together by the same step,
-/// keeping a removed cast. The other end moves out of the way, so Highlight stays above Shadow.
-/// False when the level is already `v`.
-pub fn set_level(c: &mut ImageCorrection, ch: usize, end: End, v: i64) -> bool {
-    let v = v.clamp(0, LEVEL_MAX);
-    let old = level(c, ch, end);
-    if v == old {
-        return false;
+fn code(v: i64) -> i64 {
+    (v >> 6).clamp(0, LEVEL_MAX)
+}
+
+fn channel_level(values: [i64; 4], ch: usize, end: End) -> i64 {
+    let [_, r, g, b] = values.map(code);
+    match (ch, end) {
+        (0, End::Shadow) => r.min(g).min(b),
+        (0, End::Highlight) => r.max(g).max(b),
+        (i, _) => code(values[i.min(3)]),
     }
-    let (mut sh, mut hi) = (c.shadow4(), c.highlight4());
-    let top = LEVEL_MAX << 6;
-    let channels = if ch == 0 {
-        1..4
-    } else {
-        ch.min(3)..ch.min(3) + 1
+}
+
+/// The level of `end` for channel `ch` (0 all, 1..3 R, G, B), 0..255. For all channels: the
+/// darkest shadow or the lightest highlight of the three.
+pub fn level(c: &ImageCorrection, ch: usize, end: End) -> i64 {
+    channel_level(levels(c, end), ch, end)
+}
+
+/// Sets one level, keeping the other end in place. For a drag, use [`set_level_from`].
+pub fn set_level(c: &mut ImageCorrection, ch: usize, end: End, v: i64) -> bool {
+    change_level(c, levels(c, end), ch.min(3), end, v)
+}
+
+/// A level drag relative to the setting at mouse down. FlexColor saves the channel
+/// relations then, so moving back and forth does not accumulate rounding errors.
+pub fn set_level_from(
+    c: &mut ImageCorrection,
+    start: &ImageCorrection,
+    ch: usize,
+    end: End,
+    v: i64,
+) -> bool {
+    change_level(c, levels(start, end), ch.min(3), end, v)
+}
+
+fn change_level(
+    c: &mut ImageCorrection,
+    mut values: [i64; 4],
+    ch: usize,
+    end: End,
+    v: i64,
+) -> bool {
+    let old = channel_level(values, ch, end);
+    let other = match end {
+        End::Shadow => End::Highlight,
+        End::Highlight => End::Shadow,
     };
-    for i in channels {
-        let to = if ch == 0 {
-            match end {
-                End::Shadow => sh[i] + (v - old) * 64,
-                End::Highlight => hi[i] + (v - old) * 64,
+    let limit = |x: i64, i: usize| {
+        let opposite = level(c, i, other);
+        match end {
+            End::Shadow => x.min(opposite - LEVEL_GAP).max(0),
+            End::Highlight => x.max(opposite + LEVEL_GAP).min(LEVEL_MAX),
+        }
+    };
+    let v = limit(v.clamp(0, LEVEL_MAX), ch);
+    if v != old {
+        if ch == 0 {
+            // Scale the distances from white for shadows and from black for
+            // highlights. Integer division truncates before the subtraction.
+            for (i, value) in values.iter_mut().enumerate().skip(1) {
+                let base = code(*value);
+                let moved = match end {
+                    End::Shadow => {
+                        LEVEL_MAX - (LEVEL_MAX - base) * (LEVEL_MAX - v) / (LEVEL_MAX - old).max(1)
+                    }
+                    End::Highlight => base * v / old.max(1),
+                };
+                *value = limit(moved, i) << 6;
             }
         } else {
-            v << 6
+            values[ch] = v << 6;
         }
-        .clamp(0, top);
-        match end {
-            End::Shadow => {
-                sh[i] = to;
-                hi[i] = hi[i].max((to + 64).min(curves::MAX as i64));
-            }
-            End::Highlight => {
-                hi[i] = to;
-                sh[i] = sh[i].min((to - 64).max(0));
-            }
+        let master = channel_level(values, 0, end);
+        if code(values[0]) != master || ch == 0 {
+            values[0] = master << 6;
         }
     }
-    if ch == 0 {
-        match end {
-            End::Shadow => sh[0] = v << 6,
-            End::Highlight => hi[0] = v << 6,
-        }
+    if levels(c, end) == values {
+        return false;
     }
-    c.shadow = arr(sh);
-    c.highlight = arr(hi);
+    match end {
+        End::Shadow => c.shadow = arr(values),
+        End::Highlight => c.highlight = arr(values),
+    }
     enable(&mut c.apply_histogram);
     true
 }
@@ -322,14 +354,14 @@ pub fn pick(c: &mut ImageCorrection, which: Pick, patch: &[[u16; 3]], per_channe
         Pick::Shadow => {
             let (mut sh, hi) = (c.shadow4(), c.highlight4());
             for i in 1..4 {
-                sh[i] = v[i - 1].min((hi[i] >> 6) - PICK_GAP).clamp(0, LEVEL_MAX) << 6;
+                sh[i] = v[i - 1].min((hi[i] >> 6) - LEVEL_GAP).clamp(0, LEVEL_MAX) << 6;
             }
             c.shadow = arr(sh);
         }
         Pick::Highlight => {
             let (sh, mut hi) = (c.shadow4(), c.highlight4());
             for i in 1..4 {
-                hi[i] = v[i - 1].max((sh[i] >> 6) + PICK_GAP).clamp(0, LEVEL_MAX) << 6;
+                hi[i] = v[i - 1].max((sh[i] >> 6) + LEVEL_GAP).clamp(0, LEVEL_MAX) << 6;
             }
             c.highlight = arr(hi);
         }
@@ -563,32 +595,68 @@ mod tests {
         assert_eq!(level(&c, 1, End::Shadow), 15);
         assert_eq!(level(&c, 0, End::Highlight), 225);
         assert!(set_level(&mut c, 2, End::Highlight, 240));
-        assert_eq!(c.highlight4(), [14400, 14400, 240 << 6, 14400]);
+        assert_eq!(c.highlight4(), [240 << 6, 14400, 240 << 6, 14400]);
         assert_eq!(level(&c, 0, End::Highlight), 240);
         assert!(!set_level(&mut c, 2, End::Highlight, 240));
     }
 
-    #[test]
-    fn all_channels_move_together_and_keep_their_offsets() {
-        let mut c = ImageCorrection {
-            shadow: Some(vec![0, 10 << 6, 12 << 6, 20 << 6]),
+    fn offset_channels() -> ImageCorrection {
+        ImageCorrection {
+            shadow: arr([15, 15, 83, 138].map(|v| v << 6)),
+            highlight: arr([251, 192, 237, 251].map(|v| v << 6)),
             ..positive()
-        };
-        assert_eq!(level(&c, 0, End::Shadow), 10);
-        assert!(set_level(&mut c, 0, End::Shadow, 15));
-        assert_eq!(c.shadow4(), [15 << 6, 15 << 6, 17 << 6, 25 << 6]);
+        }
     }
 
     #[test]
-    fn highlight_stays_above_shadow() {
-        let mut c = positive();
-        set_level(&mut c, 1, End::Highlight, 3);
-        let (s, h) = (c.shadow4()[1], c.highlight4()[1]);
-        assert!(h > s, "{s} {h}");
-        set_level(&mut c, 2, End::Shadow, 255);
-        let (s, h) = (c.shadow4()[2], c.highlight4()[2]);
-        assert!(h > s, "{s} {h}");
-        assert_eq!(level(&c, 2, End::Shadow), 255);
+    fn master_levels_move_proportionally_from_opposite_ends() {
+        let mut c = offset_channels();
+        assert!(set_level(&mut c, 0, End::Shadow, 40));
+        assert_eq!(c.shadow4().map(code), [40, 40, 101, 151]);
+        assert!(set_level(&mut c, 0, End::Highlight, 200));
+        assert_eq!(c.highlight4().map(code), [200, 152, 188, 200]);
+    }
+
+    #[test]
+    fn master_drag_has_no_rounding_drift_and_restores_the_start() {
+        let mut start = offset_channels();
+        start.shadow.as_mut().unwrap()[2] += 37;
+        let mut c = start.clone();
+        for i in 16..=40 {
+            set_level_from(&mut c, &start, 0, End::Shadow, i);
+        }
+        assert_eq!(c.shadow4().map(code), [40, 40, 101, 151]);
+        assert!(set_level_from(&mut c, &start, 0, End::Shadow, 15));
+        assert_eq!(c, start);
+    }
+
+    #[test]
+    fn a_level_stops_before_the_other_end_and_updates_the_master() {
+        let mut c = offset_channels();
+        let hi = c.highlight4();
+        assert!(set_level(&mut c, 1, End::Shadow, 210));
+        assert_eq!(c.shadow4().map(code), [83, 182, 83, 138]);
+        assert_eq!(c.highlight4(), hi);
+        assert!(!set_level(&mut c, 1, End::Shadow, 255));
+        assert!(set_level(&mut c, 0, End::Highlight, 0));
+        assert_eq!(c.highlight4().map(code), [192, 192, 93, 148]);
+        assert_eq!(c.shadow4().map(code), [83, 182, 83, 138]);
+    }
+
+    #[test]
+    fn narrow_or_flat_imported_levels_cannot_wrap_or_divide_by_zero() {
+        for v in [0, 255] {
+            let mut c = ImageCorrection {
+                shadow: arr([v << 6; 4]),
+                highlight: arr([v << 6; 4]),
+                ..positive()
+            };
+            set_level(&mut c, 0, End::Shadow, 40);
+            set_level(&mut c, 0, End::Highlight, 200);
+            for i in 1..=3 {
+                assert!(level(&c, i, End::Highlight) >= level(&c, i, End::Shadow) + LEVEL_GAP);
+            }
+        }
     }
 
     #[test]

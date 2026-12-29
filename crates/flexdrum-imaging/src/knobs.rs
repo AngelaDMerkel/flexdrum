@@ -1408,11 +1408,33 @@ mod tests {
                 ] {
                     let mut t = s.clone();
                     k.set(&mut t, v);
+                    // The Classic test setting starts at 15 and 225 on all
+                    // channels. The moving end stops ten steps before its partner.
+                    use KnobId::*;
+                    let expected = match k.id {
+                        Shadow | ShadowRed | ShadowGreen | ShadowBlue => {
+                            assert_eq!(t.correction.highlight4(), s.correction.highlight4());
+                            v.min(215.)
+                        }
+                        Highlight | HighlightRed | HighlightGreen | HighlightBlue => {
+                            assert_eq!(t.correction.shadow4(), s.correction.shadow4());
+                            v.max(25.)
+                        }
+                        _ => v,
+                    };
                     let got = k.get(&t).unwrap();
-                    assert!((got - v).abs() < 1e-4, "{:?} on {e:?}: {got} for {v}", k.id);
+                    assert!(
+                        (got - expected).abs() < 1e-4,
+                        "{:?} on {e:?}: {got} for {v}",
+                        k.id
+                    );
                     // Saved and read back, as a document does.
                     let back = ImageSetting::from_plist(&t.to_plist()).unwrap();
-                    assert!((k.get(&back).unwrap() - v).abs() < 1e-4, "{:?}", k.id);
+                    assert!(
+                        (k.get(&back).unwrap() - expected).abs() < 1e-4,
+                        "{:?}",
+                        k.id
+                    );
                 }
             }
             assert!(seen > 0, "{e:?}");
