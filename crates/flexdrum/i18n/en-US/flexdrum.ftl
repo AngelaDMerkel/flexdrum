@@ -3166,7 +3166,7 @@ task-count =
         [one] { $count } task
        *[other] { $count } tasks
     }
-quit-stopping = The scanner stops, then { -app-name } quits...
+quit-stopping = { -app-name } quits after the scanner stops and the scans are saved.
 quit-all-done = All tasks are complete.
 quit-tasks-running = If you quit, these tasks stop. A scan in progress is canceled, and the other frames of the batch are not scanned.
 quit-keep = Keep Running
