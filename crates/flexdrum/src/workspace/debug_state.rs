@@ -159,7 +159,7 @@ impl Workspace {
                     format!("preview {} crops=[{}]{view}", frame.name, c.join(" "))
                 }
                 Kind::Scan { path } => format!(
-                    "scan {}{}{}",
+                    "scan {}{}{}{}",
                     path.as_ref()
                         .map(|p| p.display().to_string())
                         .unwrap_or_default(),
@@ -169,6 +169,9 @@ impl Workspace {
                         .map_or(String::new(), |(x, y, w, h)| {
                             format!(" crop={x},{y},{w}x{h}")
                         }),
+                    d.inversion_area().map_or(String::new(), |c| {
+                        format!(" area={:.4},{:.4},{:.4}x{:.4}", c.x, c.y, c.w, c.h)
+                    }),
                     if d.cropping() { " cropping" } else { "" }
                 ),
             };

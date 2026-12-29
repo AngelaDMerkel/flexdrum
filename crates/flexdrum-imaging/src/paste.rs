@@ -220,7 +220,7 @@ pub fn paste_groups(from: &ImageSetting, onto: &ImageSetting, groups: PasteGroup
 }
 
 /// Sets or removes each of `keys` in `onto.extra` as `from` has it.
-fn copy_extra(from: &ImageSetting, onto: &mut ImageSetting, keys: &[&str]) {
+pub(crate) fn copy_extra(from: &ImageSetting, onto: &mut ImageSetting, keys: &[&str]) {
     for key in keys {
         match from.extra.get(*key) {
             Some(v) => onto.extra.insert((*key).into(), Value::clone(v)),

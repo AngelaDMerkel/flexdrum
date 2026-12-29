@@ -316,10 +316,19 @@ impl Workspace {
 
     // ---- crops ---------------------------------------------------------------------------
 
+    /// A camera negative uses the box gestures for the fit alone.
+    pub(super) fn editing_inversion_area(&self) -> bool {
+        self.selected
+            .is_some_and(|i| self.docs[i].cropping() && self.docs[i].is_camera_scan())
+    }
+
     /// Width / height in cm on screen for the chosen aspect, None when free. The aspect is
     /// the output's: a crop turned a quarter against the screen gets the inverse on screen, and
     /// the box of a crop with a fine rotation of `skew` degrees holds a picture of the aspect.
     fn aspect_ratio(&self, rel: Orient, skew: f32) -> Option<f32> {
+        if self.editing_inversion_area() {
+            return None;
+        }
         self.aspect
             .ratio(self.portrait, self.frame_aspect())
             .map(|r| if rel.swaps() { 1.0 / r } else { r })
@@ -383,6 +392,14 @@ impl Workspace {
 
     /// Changes crop box `index` of the selected document to a rectangle as shown.
     fn edit_crop(&mut self, index: usize, c: Crop, step: Step) {
+        // If Esc cancels the drag, no partial area or undo step should remain.
+        if self.editing_inversion_area()
+            && let Some(Gesture::Move { area, .. } | Gesture::Resize { area, .. }) =
+                &mut self.gesture
+        {
+            *area = Some(c);
+            return;
+        }
         if let Some(i) = self.selected {
             self.docs[i].edit_view_crop(index, c, step);
         }
@@ -407,6 +424,9 @@ impl Workspace {
 
     /// Swaps the aspect between landscape and portrait (and the selected crop with it).
     pub(super) fn swap_crop_orientation(&mut self, cx: &mut Context<Self>) {
+        if self.editing_inversion_area() {
+            return;
+        }
         self.status = if self.portrait {
             t!("status-crop-landscape")
         } else {
@@ -452,6 +472,9 @@ impl Workspace {
     }
 
     fn delete_selected_crop(&mut self, cx: &mut Context<Self>) {
+        if self.editing_inversion_area() {
+            return self.clear_inversion_area(cx);
+        }
         let (Some(i), Some(ci), true) = (self.selected, self.crop_sel, self.crops_editable())
         else {
             return;
@@ -528,7 +551,18 @@ impl Workspace {
             ..c
         }
         .clamped((0.0, 0.0));
-        self.edit_crop(ci, n, Step::New);
+        if self.editing_inversion_area()
+            && let Some(i) = self.selected
+        {
+            self.docs[i].end_step();
+            self.edit_crop(ci, n, Step::Continue);
+            if self.docs[i].in_gesture() {
+                self.refit_inversion_area(i, cx);
+            }
+            self.end_gesture(cx);
+        } else {
+            self.edit_crop(ci, n, Step::New);
+        }
         cx.notify();
     }
 
@@ -686,16 +720,20 @@ impl Workspace {
                 edges,
                 orig,
                 offset,
+                area: None,
             });
         } else if let Some(index) = self.crop_at(p)
             && let Some(orig) = self.view_crop(index)
         {
             // Shift- or Cmd/Ctrl-click: add the crop to the crops to scan, or take it away.
-            if super::crop_pick::adds(&ev.modifiers) && self.pick_crop(index, cx) {
+            if self.docs[i].is_preview()
+                && super::crop_pick::adds(&ev.modifiers)
+                && self.pick_crop(index, cx)
+            {
                 return;
             }
             self.crop_sel = Some(index);
-            if ev.click_count >= 2 {
+            if ev.click_count >= 2 && !self.editing_inversion_area() {
                 // Double-click: zoom onto the crop.
                 self.refresh_menus(cx);
                 return self.zoom_to_crop(index, cx);
@@ -704,14 +742,17 @@ impl Workspace {
                 index,
                 grab: p,
                 orig,
+                area: None,
             });
-        } else if ev.click_count >= 2 {
+        } else if ev.click_count >= 2 && !self.editing_inversion_area() {
             // Double-click off the crops: fit or 100 %.
             self.crop_sel = None;
             self.refresh_menus(cx);
             return self.toggle_zoom(local, cx);
         } else {
-            self.crop_sel = None;
+            if !self.editing_inversion_area() {
+                self.crop_sel = None;
+            }
             let a = (p.0.clamp(0.0, 1.0), p.1.clamp(0.0, 1.0));
             self.gesture = Some(Gesture::Draw { anchor: a, to: a });
         }
@@ -749,7 +790,9 @@ impl Workspace {
                 self.gesture = Some(Gesture::Draw { anchor, to: p });
                 return self.notify_viewer(cx);
             }
-            Gesture::Move { index, grab, orig } => {
+            Gesture::Move {
+                index, grab, orig, ..
+            } => {
                 let n = Crop {
                     x: orig.x + p.0 - grab.0,
                     y: orig.y + p.1 - grab.1,
@@ -764,6 +807,7 @@ impl Workspace {
                 edges,
                 orig,
                 offset,
+                ..
             } => {
                 // Shift keeps a free crop's own aspect; Alt resizes about the center.
                 let size = self.selected_cm();
@@ -844,6 +888,9 @@ impl Workspace {
     /// by turns (see [`super::crop_entry::DragRefresh`]), and in full when the drag ends.
     fn notify_crop_drag(&mut self, cx: &mut Context<Self>) {
         use super::crop_entry::DragDraw;
+        if self.editing_inversion_area() {
+            return self.notify_viewer(cx);
+        }
         let due = self.crop_entry.drag.due(Instant::now());
         match (&self.regions, due) {
             (_, Some(DragDraw::All)) | (None, Some(_)) => cx.notify(),
@@ -883,7 +930,11 @@ impl Workspace {
         if let Gesture::MovePoint { moved: true, .. } = g {
             self.point_moved();
         }
-        if let (Gesture::Draw { anchor, to }, Some(i)) = (g, self.selected) {
+        if self.editing_inversion_area()
+            && let Some(i) = self.selected
+        {
+            self.finish_inversion_area(i, g, cx);
+        } else if let (Gesture::Draw { anchor, to }, Some(i)) = (g, self.selected) {
             let c = self.drawn(anchor, to);
             let min = self.min_crop();
             if c.w >= min.0 && c.h >= min.1 {
@@ -904,6 +955,37 @@ impl Workspace {
         self.end_gesture(cx);
         self.refresh_menus(cx);
         cx.notify();
+    }
+
+    /// Keep the fitted levels in the same undo step as the rectangle.
+    /// Moving a handle only updates the box until the pointer is released.
+    fn finish_inversion_area(&mut self, i: usize, g: Gesture, cx: &mut Context<Self>) {
+        match g {
+            Gesture::Draw { anchor, to } => {
+                let c = self.drawn(anchor, to);
+                let min = self.min_crop();
+                if c.w >= min.0 && c.h >= min.1 {
+                    self.docs[i].edit_view_crop(0, c, Step::Continue);
+                }
+                self.crop_sel = self.docs[i].inversion_area().map(|_| 0);
+            }
+            Gesture::Move {
+                orig,
+                area: Some(c),
+                ..
+            }
+            | Gesture::Resize {
+                orig,
+                area: Some(c),
+                ..
+            } if c != orig => {
+                self.docs[i].edit_view_crop(0, c, Step::Continue);
+            }
+            _ => return,
+        }
+        if self.docs[i].in_gesture() {
+            self.refit_inversion_area(i, cx);
+        }
     }
 
     /// A mouse wheel (line steps) or Cmd/Ctrl-scroll zooms about the pointer; a trackpad's
@@ -1209,14 +1291,22 @@ impl Workspace {
                 v = v.cursor_grab();
             }
         } else if d.is_preview() || d.cropping() {
-            let (light, dark) = crop_ink();
+            let area = d.cropping() && d.is_camera_scan();
+            let (line, dark) = crop_ink();
+            let light = if area { p.accent } else { line };
             let picked = self.picked_crops();
             let display = d.orientation();
             // A crop's label goes outside it, on one line, where it covers no other crop, handle
             // or "up" tab and stays in the viewer, so it hides nothing of the picture (issues
             // 718, 719). The selected crop's label is in full; the others leave out the pixel
             // count, and a small crop shows only its number. None when labels are off.
-            let shown = d.view_crops();
+            let mut shown = d.view_crops();
+            if let Some(Gesture::Move { area: Some(c), .. } | Gesture::Resize { area: Some(c), .. }) =
+                self.gesture
+                && let Some(first) = shown.first_mut()
+            {
+                *first = c;
+            }
             let rect = |c: &Crop| (x + c.x * w, y + c.y * h, c.w * w, c.h * h);
             let labels: Vec<String> = shown
                 .iter()
@@ -1334,9 +1424,12 @@ impl Workspace {
                 // A crop too small on screen for its label inside gets only its number, above
                 // its top edge, so the label covers nothing of the frame (issue 718).
                 let small = small_on_screen(cw, ch) && idx.is_some();
-                let side = idx
-                    .and_then(|n| sides.get(n).copied())
-                    .unwrap_or(LabelSide::Inside);
+                let side = if area && !small {
+                    LabelSide::Inside
+                } else {
+                    idx.and_then(|n| sides.get(n).copied())
+                        .unwrap_or(LabelSide::Inside)
+                };
                 let outside = idx.is_some() && side != LabelSide::Inside;
                 let label = if (small || outside) && idx.is_some() {
                     labels
@@ -1350,26 +1443,29 @@ impl Workspace {
                 } else {
                     String::new()
                 };
-                // An "up" tab on the edge that will be the top of the scan.
-                let (tx, ty, tw, th) =
-                    up_tab(c.relative_to(display).inverse().point((0.5, 0.0)), cw, ch);
-                b = b.child(
-                    div()
-                        .absolute()
-                        .left(px(tx))
-                        .top(px(ty))
-                        .w(px(tw))
-                        .h(px(th))
-                        .rounded(px(2.))
-                        .bg(light)
-                        .border_1()
-                        .border_color(dark),
-                );
-                if c.skew != 0.0 {
-                    b = b.child(skew_outline(c.skew, selected));
+                if !area {
+                    // An "up" tab on the edge that will be the top of the scan.
+                    let (tx, ty, tw, th) =
+                        up_tab(c.relative_to(display).inverse().point((0.5, 0.0)), cw, ch);
+                    b = b.child(
+                        div()
+                            .absolute()
+                            .left(px(tx))
+                            .top(px(ty))
+                            .w(px(tw))
+                            .h(px(th))
+                            .rounded(px(2.))
+                            .bg(light)
+                            .border_1()
+                            .border_color(dark),
+                    );
+                    if c.skew != 0.0 {
+                        b = b.child(skew_outline(c.skew, selected));
+                    }
                 }
                 let has_label = !label.is_empty();
                 if has_label {
+                    let inset = if area { 8. } else { 3. };
                     b = b.child(
                         div()
                             .absolute()
@@ -1377,20 +1473,22 @@ impl Workspace {
                                 LabelSide::Above => l.top(px(-SMALL_LABEL_RISE)).left(px(-1.)),
                                 LabelSide::Below => l.top(px(ch + LABEL_DROP)).left(px(-1.)),
                                 LabelSide::Left => l.top(px(-1.)).right(px(cw + HANDLE)),
-                                LabelSide::Inside if small => l.top(px(3.)).left(px(3.)),
-                                LabelSide::Inside => l.top(px(3.)).left(px(3.)).max_w(px(label_w)),
+                                LabelSide::Inside if small => l.top(px(inset)).left(px(inset)),
+                                LabelSide::Inside => {
+                                    l.top(px(inset)).left(px(inset)).max_w(px(label_w))
+                                }
                             })
                             .overflow_hidden()
                             .px_1()
                             .rounded(px(3.))
-                            .bg(if selected { light } else { dark })
+                            .bg(if selected && !area { light } else { dark })
                             .text_role(TextRole::Caption, cx)
-                            .text_color(if selected { dark } else { light })
+                            .text_color(if selected && !area { dark } else { line })
                             .whitespace_nowrap()
                             .child(label),
                     );
                 }
-                if let Some(n) = idx {
+                if !area && let Some(n) = idx {
                     b = b.child(
                         div()
                             .id(("crop-x", n))
@@ -1545,7 +1643,7 @@ impl Workspace {
                 b
             };
             if d.cropping() {
-                // What the crop leaves out is dimmed.
+                // Dim the part outside the crop or inversion area while editing the box.
                 let c = match self.gesture {
                     Some(Gesture::Draw { anchor, to }) => Some(self.drawn(anchor, to)),
                     _ => shown.first().copied(),
@@ -1695,7 +1793,11 @@ impl Workspace {
             ]
         };
         let bar = docked_bar("view-controls", cx)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if self.editing_inversion_area() {
+            return bar.child(self.crop_tools(cx));
+        }
+        let bar = bar
             .child(tid(
                 "zoom-out",
                 tool_button(

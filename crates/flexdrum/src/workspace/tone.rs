@@ -156,19 +156,25 @@ pub(in crate::workspace) const CHANNEL_INK: [u32; 6] = [
 ];
 
 impl Workspace {
-    /// The area Auto fits: the selected crop of a preview, or the crop of a scan, else the whole
-    /// image.
+    /// Fit the selected preview crop, the camera's inversion area, or the scan
+    /// crop. A hidden inversion area stays active after leaving the tool.
     pub(super) fn auto_region(&self, i: usize) -> Option<Region> {
         let d = &self.docs[i];
         let c = if d.is_preview() {
             *d.crops().get(self.crop_sel?)?
+        } else if d.is_camera_scan() {
+            d.inversion_area()?
         } else {
             d.scan_crop()?
         };
         Some((c.x, c.y, c.w, c.h))
     }
 
-    fn auto_corrected(&self, i: usize, s: &ImageSetting) -> ImageSetting {
+    pub(super) fn auto_corrected(&self, i: usize, s: &ImageSetting) -> ImageSetting {
+        self.auto_in_region(i, s, self.auto_region(i))
+    }
+
+    fn auto_in_region(&self, i: usize, s: &ImageSetting, area: Option<Region>) -> ImageSetting {
         let sample = self.fit_sample(develop::engine(s), develop::film(s), i);
         let hints = FitHints {
             sample: sample.as_deref(),
@@ -184,7 +190,7 @@ impl Workspace {
         } else {
             develop::auto_correct_frame
         };
-        let mut out = auto(s, self.docs[i].view(), self.auto_region(i), hints);
+        let mut out = auto(s, self.docs[i].view(), area, hints);
         // Levels that were off are on again, as after any edit of them, so that the fit shows.
         if develop::engine(&out) == EngineKind::Classic && !out.correction.apply_histogram() {
             out.correction.apply_histogram = Some(true);
@@ -213,21 +219,47 @@ impl Workspace {
     /// Flat) to the selected crop, or the whole image, keeping every other adjustment.
     pub(super) fn auto_adjust(&mut self, cx: &mut Context<Self>) {
         let Some(i) = self.selected else { return };
-        let s = self.auto_corrected(i, &self.docs[i].setting());
-        let what = match (self.auto_region(i), self.crop_sel) {
+        self.apply_auto(i, self.auto_region(i), Step::New, cx);
+    }
+
+    /// Commit the area and its new fit as a single undo step. Dragging the
+    /// handles only updates the box until the pointer is released.
+    pub(super) fn refit_inversion_area(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.selected == Some(i) && self.docs[i].inversion_area().is_some() {
+            self.apply_auto(i, self.auto_region(i), Step::Continue, cx);
+        }
+    }
+
+    pub(super) fn clear_inversion_area(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.selected else { return };
+        if !self.editing_inversion_area() || self.docs[i].inversion_area().is_none() {
+            return;
+        }
+        self.crop_sel = None;
+        self.apply_auto(i, None, Step::New, cx);
+        self.refresh_menus(cx);
+    }
+
+    fn apply_auto(&mut self, i: usize, area: Option<Region>, step: Step, cx: &mut Context<Self>) {
+        let mut s = self.auto_in_region(i, &self.docs[i].setting(), area);
+        if area.is_none() && self.docs[i].is_camera_scan() {
+            crate::doc::clear_inversion_area(&mut s);
+        }
+        let what = match (area, self.crop_sel) {
             (Some(_), Some(n)) if self.docs[i].is_preview() => {
                 let crop = n + 1;
                 t!("tone-auto-crop", crop = crop)
             }
+            (Some(_), _) if self.docs[i].is_camera_scan() => t!("tone-auto-inversion-area"),
             (Some(_), _) => t!("tone-auto-scan-crop"),
             _ => t!("tone-auto-whole"),
         };
-        self.tone.auto_done = Some((self.docs[i].id, self.auto_region(i), s.clone()));
+        self.tone.auto_done = Some((self.docs[i].id, area, s.clone()));
         let follows = |s: &ImageSetting| {
             develop::negative_params(s).is_some_and(|p| p.roll.is_some_and(|r| r.follow))
         };
         let left = !self.docs[i].is_preview() && follows(&self.docs[i].setting()) && !follows(&s);
-        let changed = self.edit_selected(Step::New, cx, |cur| {
+        let changed = self.edit_selected(step, cx, |cur| {
             *cur = s;
             true
         });

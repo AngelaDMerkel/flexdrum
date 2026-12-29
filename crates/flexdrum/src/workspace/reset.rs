@@ -111,7 +111,11 @@ impl Source {
             Reset::Rotation => self.first_turn(old),
             Reset::DustMarks => without_dust_marks(old.clone()),
             Reset::RollFit => self.own_fit(old.clone()),
-            Reset::Everything => whole(without_dust_marks(self.first_turn(&self.own_fit(refit())))),
+            Reset::Everything => {
+                let mut s = whole(without_dust_marks(self.first_turn(&self.own_fit(refit()))));
+                crate::doc::clear_inversion_area(&mut s);
+                s
+            }
         }
     }
 }

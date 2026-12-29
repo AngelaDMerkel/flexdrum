@@ -1,7 +1,8 @@
 //! Crops a saved scan in Edit (issue 122): the scan shows whole with its crop as a box that the
 //! viewer's crop gestures edit, and the bar at the bottom left shows the crop's tools. The crop is
 //! part of the scan's setting ([`crate::doc::OpenDoc::set_cropping`]), so each change is an undo
-//! step, and exports use it at once.
+//! step, and exports use it at once. Camera negatives use the same handles
+//! to select an inversion area, independent of the exported frame.
 
 use flexdrum_imaging::straighten;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -23,6 +24,9 @@ pub(super) fn crop_label_parts(d: &Doc, c: Crop, pixels: bool) -> Vec<String> {
     let px = |part: f32, n: usize| ((f64::from(part) * n as f64).round() as usize).max(1);
     let size = straighten::straightened_size(px(c.w, img.width()), px(c.h, img.height()), c.skew);
     let (w, h) = c.orient.size(size);
+    if d.is_camera_scan() {
+        return vec![t!("inversion-area-size", width = w, height = h)];
+    }
     let cm = |px: usize| crate::i18n::decimal(px as f64 * 2.54 / d.doc().dpi.max(1.0), 1);
     let mut parts = vec![format!("{} x {} cm", cm(w), cm(h))];
     if pixels {
@@ -32,7 +36,12 @@ pub(super) fn crop_label_parts(d: &Doc, c: Crop, pixels: bool) -> Vec<String> {
 }
 
 impl Workspace {
-    /// The selected document is a scan in Edit whose crop can change.
+    /// The camera tool replaces cropping for a photograph of a negative.
+    pub(super) fn camera_area_tool(&self) -> bool {
+        self.mode() == Mode::Edit && self.selected.is_some_and(|i| self.docs[i].is_camera_scan())
+    }
+
+    /// The selected document is a scan in Edit whose box can change.
     pub(super) fn can_crop_scan(&self) -> bool {
         self.mode() == Mode::Edit && self.selected.is_some_and(|i| self.docs[i].can_crop())
     }
@@ -64,8 +73,12 @@ impl Workspace {
         self.tone.tool = None;
         self.put_brush_away();
         self.close_compare(cx);
-        self.crop_sel = self.docs[i].scan_crop().map(|_| 0);
-        self.status = t!("status-crop-scan");
+        self.crop_sel = self.docs[i].crop_box(0).map(|_| 0);
+        self.status = if self.docs[i].is_camera_scan() {
+            t!("status-inversion-draw")
+        } else {
+            t!("status-crop-scan")
+        };
         self.view_turned(i, cx);
         self.refresh_menus(cx);
     }
@@ -82,6 +95,7 @@ impl Workspace {
                 self.crop_sel = None;
                 let d = &self.docs[i];
                 self.status = match d.scan_crop() {
+                    _ if d.is_camera_scan() => t!("status-inversion-done"),
                     Some(_) if d.is_dirty() => t!("status-crop-scan-done"),
                     Some(_) => t!("status-crop-scan-shown"),
                     None => t!("status-crop-scan-none"),
@@ -94,12 +108,17 @@ impl Workspace {
 
     /// The Crop button of the viewer's bar.
     pub(super) fn crop_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let label = if self.camera_area_tool() {
+            t!("inversion-area")
+        } else {
+            t!("viewer-crop-scan")
+        };
         tid(
             "crop-scan",
             tool_button(
                 "crop-scan",
                 IconName::Crop,
-                shortcuts::with_hint(&t!("viewer-crop-scan"), "CropScan", cx),
+                shortcuts::with_hint(&label, "CropScan", cx),
             )
             .xsmall()
             .disabled(!self.can_crop_scan())
@@ -111,6 +130,34 @@ impl Workspace {
     /// cropped: aspect, its orientation, remove, and Done.
     pub(super) fn crop_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
+        let done = tid(
+            "crop-done",
+            button("crop-done", ButtonKind::Primary, ButtonSize::XSmall, cx)
+                .label(t!("viewer-crop-done"))
+                .on_click(cx.listener(|this, _, _, cx| this.end_cropping(cx))),
+        );
+        if self.editing_inversion_area() {
+            let has_area = self
+                .selected
+                .is_some_and(|i| self.docs[i].inversion_area().is_some());
+            return div()
+                .h_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .px_1()
+                        .text_role_with(TextRole::Body, &p)
+                        .child(t!("inversion-area")),
+                )
+                .child(tid(
+                    "inversion-clear",
+                    button("inversion-clear", ButtonKind::Ghost, ButtonSize::XSmall, cx)
+                        .label(t!("inversion-clear"))
+                        .disabled(!has_area)
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_inversion_area(cx))),
+                ))
+                .child(done);
+        }
         let this = cx.entity().downgrade();
         // A holder frame's aspect is for previews.
         let presets = || Aspect::PRESETS.into_iter().filter(|p| p.1 != Aspect::Frame);
@@ -184,11 +231,6 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, _, cx| this.remove_crop(0, cx))),
             ))
             .child(div().w(px(1.)).h(px(16.)).mx_1().bg(p.border))
-            .child(tid(
-                "crop-done",
-                button("crop-done", ButtonKind::Primary, ButtonSize::XSmall, cx)
-                    .label(t!("viewer-crop-done"))
-                    .on_click(cx.listener(|this, _, _, cx| this.end_cropping(cx))),
-            ))
+            .child(done)
     }
 }

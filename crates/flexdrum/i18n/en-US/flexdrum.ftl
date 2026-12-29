@@ -132,6 +132,8 @@ action-nudge-down-big = Move Crop Down x10
 action-cycle-aspect = Next Crop Aspect
 # Crops the scan open in Edit.
 action-crop-scan = Crop Scan
+action-inversion-area = Inversion Area
+action-clear-inversion = Clear Inversion Area
 action-swap-crop-orientation = Swap Crop Orientation
 
 # Scanner menu.
@@ -371,6 +373,7 @@ registration-tilted = tilted { $degrees } degrees
 registration-covers = covers { $percent }% of the scan
 
 adjust-auto = Auto
+adjust-inversion-tooltip = Set the levels from the inversion area or the full frame
 adjust-auto-tooltip = Fit levels (or film base and ranges) to the selected crop or the whole image
 adjust-apply-sliders = Contrast, brightness, shadow depth
 adjust-reset = Reset
@@ -1960,6 +1963,11 @@ status-crop-scan-none = The scan has no crop.
 viewer-crop-scan = Crop this scan
 viewer-crop-aspect = Aspect ratio of the crop
 viewer-crop-done = Done
+inversion-area = Inversion area
+inversion-area-size = { $width } × { $height } px
+inversion-clear = Clear
+status-inversion-draw = Drag a box to set the levels from that area. The export keeps the full frame.
+status-inversion-done = The adjustment applies to the full frame.
 viewer-scan-job = Scan { $job }
 viewer-scanning = Scanning { $name }
 viewer-after = After
@@ -2021,6 +2029,7 @@ viewer-hist-highlights = Highlights
 # What Auto corrects on: a crop, or the whole image.
 tone-auto-crop = crop { $crop }
 tone-auto-scan-crop = the crop
+tone-auto-inversion-area = the inversion area
 tone-auto-whole = the whole image
 status-auto-corrected = Auto corrected on { $what }.
 status-auto-own-fit = Auto corrected on { $what }. This picture now has its own fit. To go back to the fit of the roll, select Use roll fit.

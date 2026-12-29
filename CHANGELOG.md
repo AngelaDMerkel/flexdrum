@@ -49,6 +49,7 @@ All notable changes to Flexdrum. Versions follow [Semantic Versioning](https://s
 
 ### Added
 
+- In **Edit**, press **C** on a camera negative to draw an **Inversion Area** that sets the levels without cropping the export.
 - **File > Open Camera Negative** opens a camera RAW photo of a film negative, uses clear film edges to balance the colors when possible, and lets you edit and export without a 3F file.
 - The Library stays in step with the files: while Flexdrum runs, new 3F files in the folders that you imported join the Library, and renamed or moved scans keep their edits. For a missing file, **Locate...** lets you select the file at its new place, and **Remove from library...** removes scans from the Library but not from the disk ([#592](https://github.com/narrowstacks/flexdrum/issues/592)).
 - When the archive check in the Library finds a damaged or changed scan, **Restore from Backup...** replaces it with a good copy from a backup folder and keeps the old file. **Problems only** shows just the scans with a problem. In `flexctl`, use `library restore` and `library list --problems` ([#593](https://github.com/narrowstacks/flexdrum/issues/593)).

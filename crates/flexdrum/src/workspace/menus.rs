@@ -377,17 +377,26 @@ impl Workspace {
                 // Crops change only in Scan (issue 720).
                 menu_item(SelectAllCrops).disabled(self.picked_crops().is_empty()),
                 // The Delete key also takes the densitometer's selected point.
-                menu_item(DeleteCrop).disabled(
+                (if self.editing_inversion_area() {
+                    item(&crate::t!("action-clear-inversion"), DeleteCrop)
+                } else {
+                    menu_item(DeleteCrop)
+                })
+                .disabled(
                     !self.spot_selected() && (self.crop_sel.is_none() || !self.crops_editable()),
                 ),
                 menu_item(ClearCrops).disabled(!preview || !self.crops_editable()),
                 menu_item(DetectFrames).disabled(!preview || !self.crops_editable()),
                 menu_item(AddDetectedFrames).disabled(!preview || !self.crops_editable()),
-                menu_item(CropScan)
-                    .checked(self.cropping())
-                    .disabled(!self.can_crop_scan()),
-                menu_item(CycleAspect),
-                menu_item(SwapCropOrientation),
+                (if self.camera_area_tool() {
+                    item(&crate::t!("action-inversion-area"), CropScan)
+                } else {
+                    menu_item(CropScan)
+                })
+                .checked(self.cropping())
+                .disabled(!self.can_crop_scan()),
+                menu_item(CycleAspect).disabled(self.editing_inversion_area()),
+                menu_item(SwapCropOrientation).disabled(self.editing_inversion_area()),
             ],
         );
         let scanner = menu(
