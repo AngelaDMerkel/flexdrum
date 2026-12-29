@@ -1072,6 +1072,8 @@ pub fn set_match_amount(s: &mut ImageSetting, amount: f32) -> bool {
 /// `onto` with the orientation (the image description and the skew) of `from`, when `from` has
 /// one, and `from`'s crop and dust mask edits, which belong to its frame too.
 pub fn keep_orientation(from: &ImageSetting, mut onto: ImageSetting) -> ImageSetting {
+    // The fit region belongs to the photographed negative, never to a pasted look.
+    crate::paste::copy_extra(from, &mut onto, &[crate::metadata::INVERSION_AREA]);
     clear_crop(&mut onto);
     let mut s = ImageSetting {
         description: from.description.clone().or(onto.description),

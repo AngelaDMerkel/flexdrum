@@ -179,7 +179,11 @@ impl Workspace {
                 }))
                 .label(crate::t!("adjust-auto"))
                 .tooltip(shortcuts::with_hint(
-                    &crate::t!("adjust-auto-tooltip"),
+                    &if self.camera_area_tool() {
+                        crate::t!("adjust-inversion-tooltip")
+                    } else {
+                        crate::t!("adjust-auto-tooltip")
+                    },
                     "AutoAdjust",
                     cx,
                 ))

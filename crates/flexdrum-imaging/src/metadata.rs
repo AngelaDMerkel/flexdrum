@@ -32,6 +32,9 @@ pub const UNSPECIFIED_DEVICE_TYPE: i16 = 2;
 /// The camera that digitized the film. The roll records the camera that exposed it.
 pub const CAMERA_MAKE: &str = "CameraMake";
 pub const CAMERA_MODEL: &str = "CameraModel";
+/// Setting key for a camera negative's inversion area (x, y, width, height),
+/// in fractions of the unturned image. It does not set an output crop.
+pub const INVERSION_AREA: &str = "FlexdrumInversionArea";
 
 mod exif_tag {
     pub const EXPOSURE_TIME: u16 = 0x829A;
@@ -103,7 +106,7 @@ pub struct ExportMeta {
 }
 
 /// The strict 3F flavor drops the camera tags but keeps the source info.
-pub(crate) fn is_camera_scan(doc: &ScanDocument) -> bool {
+pub fn is_camera_scan(doc: &ScanDocument) -> bool {
     doc.source.device_type == UNSPECIFIED_DEVICE_TYPE
         && doc.source.application.starts_with("Flexdrum ")
 }

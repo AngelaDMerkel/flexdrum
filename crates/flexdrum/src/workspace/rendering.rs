@@ -431,6 +431,7 @@ impl Workspace {
         // A cropped scan shows only its crop: that is its frame.
         let crop = (self.crop_sel).and_then(|n| Some((n, d.crop_box(n)?)));
         let scope = match crop {
+            Some(_) if d.is_camera_scan() => crate::t!("inversion-area"),
             Some(_) if d.cropping() => "Crop".to_string(),
             Some((n, _)) => format!("Crop {}", n + 1),
             None => "Frame".to_string(),

@@ -46,6 +46,9 @@ impl Workspace {
     /// Picks the next crop aspect preset (after the last, Free again; Frame needs a frame size) and fits the selected
     /// crop to it.
     pub(super) fn cycle_aspect(&mut self, cx: &mut Context<Self>) {
+        if self.editing_inversion_area() {
+            return;
+        }
         let presets = Aspect::PRESETS;
         let mut i = presets
             .iter()

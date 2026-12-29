@@ -498,6 +498,8 @@ enum Gesture {
         index: usize,
         grab: (f32, f32),
         orig: Crop,
+        /// A camera-area drag changes only the overlay until release.
+        area: Option<Crop>,
     },
     /// Resizing crop `index` by the edges in `edges` (left, top, right, bottom). `offset` is
     /// from the pointer to the grabbed edges (image coordinates), so they move with the pointer
@@ -507,6 +509,7 @@ enum Gesture {
         edges: [bool; 4],
         orig: Crop,
         offset: (f32, f32),
+        area: Option<Crop>,
     },
     /// Panning the zoomed image, from the mouse position and pan at the start.
     Pan { start: (f32, f32), orig: (f32, f32) },

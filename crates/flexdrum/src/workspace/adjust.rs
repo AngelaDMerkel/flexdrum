@@ -259,6 +259,8 @@ impl Workspace {
         develop::set_gray_mix(&mut s, develop::gray_mix(&old));
         if self.keep_roll(i, &old, &mut s) {
             self.status = t!("status-roll-other-output");
+        } else if self.docs[i].inversion_area().is_some() {
+            s = self.auto_corrected(i, &s);
         }
         // Positives always use the classic engine; keep the panel in step with what was applied.
         self.engine = develop::engine(&s);
@@ -399,7 +401,7 @@ impl Workspace {
         self.engine = develop::engine(&s);
         self.film = develop::film(&s);
         self.crop_sel = if self.docs[i].cropping() {
-            self.docs[i].scan_crop().map(|_| 0)
+            self.docs[i].crop_box(0).map(|_| 0)
         } else {
             (self.crop_sel).filter(|&c| c < self.docs[i].crops().len())
         };
