@@ -248,7 +248,7 @@ impl Workspace {
                     gpui_kit::white(),
                 ),
                 (Kind::Scan { path }, save) => {
-                    let kind = file_kind(path.as_deref());
+                    let kind = file_kind(path.as_deref().or(d.camera_source.as_deref()));
                     match save {
                         SaveState::Failed(_) => {
                             (IconName::TriangleAlert, kind, p.danger, gpui_kit::white())

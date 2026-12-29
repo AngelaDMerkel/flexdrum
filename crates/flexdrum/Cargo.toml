@@ -40,6 +40,9 @@ gpui-fast = ["gpui-kit/gpui-fast"]
 flexdrum-update.workspace = true
 flextight.workspace = true
 flexdrum-imaging.workspace = true
+flexdrum-camera = { path = "../flexdrum-camera" }
+# Recognize an open camera original even through another link to the file.
+same-file = "1"
 flexdrum-pool.workspace = true
 flexdrum-library.workspace = true
 flexdrum-acquisition.workspace = true

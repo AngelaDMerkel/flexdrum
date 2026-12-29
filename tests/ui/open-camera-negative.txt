@@ -1,0 +1,17 @@
+# The camera command must not treat a re-saved TIFF as a camera RAW.
+answer
+open-camera-negative
+idle 30
+expect-not doc 0:
+answer tests/ui/fixtures/imported.tif
+open-camera-negative
+wait-for Cannot open
+idle 30
+expect-not doc 0:
+expect recent: [] missing=0
+# The ordinary Open command must still accept the file.
+answer tests/ui/fixtures/imported.tif
+keys secondary-o
+wait-for doc 0: imported [scan tests/ui/fixtures/imported.tif]
+idle 30
+expect mode=Edit
