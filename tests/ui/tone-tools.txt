@@ -78,12 +78,13 @@ click-id devgroup-basic
 click-id auto
 idle 30
 wait-for Auto corrected on the whole image
-expect levels: shadow=[41, 41, 41, 41] highlight=[243, 243, 243, 243]
+# The interactive fit measures 3 by 3 averages on the fixed preview.
+expect levels: shadow=[59, 59, 59, 59] highlight=[243, 243, 243, 243]
 click-id devgroup-tone
 drag-id slider-auto-shadow 60 0
 idle 30
 expect-not auto=0,0
-expect-not shadow=[41, 41, 41, 41]
+expect-not shadow=[59, 59, 59, 59]
 click-id cast-highlight
 idle 30
 expect cast=false,true

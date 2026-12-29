@@ -238,6 +238,8 @@ struct Doc {
     opened: bool,
     /// Read-only original. Never used as the path of a saved scan or a linked export.
     camera_source: Option<PathBuf>,
+    /// Kept apart from the working view so changing its size does not move Auto.
+    auto_preview: Option<flexdrum_imaging::scanner_auto::Preview>,
 }
 
 /// What a cached histogram of a crop or of raw data was counted from.
@@ -282,6 +284,7 @@ impl Doc {
         let kind = Kind::Scan { path: Some(path) };
         let mut d = Doc::with_view(id, name, kind, shown.doc, shown.view);
         d.focus = shown.focus;
+        d.auto_preview = shown.auto_preview;
         d
     }
 
@@ -325,6 +328,7 @@ impl Doc {
             nav_thumb: None,
             opened: false,
             camera_source: None,
+            auto_preview: None,
         }
     }
 

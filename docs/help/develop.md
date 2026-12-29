@@ -59,7 +59,7 @@ After a match, **Strength** sets how much of it applies. Changes that you make a
 
 ## Adjust
 
-**Exposure**, **Contrast** and the color balance sliders change the whole picture. **Auto** fits the levels to the selected crop or to the whole picture. A new preview or a single scan already has this fit, so **Auto** does not change it. The button then shows a check mark until the next change. **Auto** keeps your exposure, contrast, tone and color changes. On negatives, it fits the film base and the ranges. On color negatives, it also looks for the grays in the picture and makes them neutral. If the picture has no grays, a color cast can stay: use **Sample neutral** or the color sliders.
+**Exposure**, **Contrast** and the color balance sliders change the whole picture. **Auto** fits the levels to the selected crop or to the whole picture. With **Print** and **Flat**, a new preview or a single scan already has this fit. With **FlexColor**, **Auto** measures a fixed preview, so it can change the first fit. The button then shows a check mark until the next change. **Auto** keeps your exposure, contrast, tone and color changes. On negatives, it fits the film base and the ranges. On color negatives, it also looks for the grays in the picture and makes them neutral. If the picture has no grays, a color cast can stay: use **Sample neutral** or the color sliders.
 
 With **Print**, on negatives and on positives, four more sliders change one part of the tones each. At 0 a slider changes nothing. A positive value makes its tones brighter, and a negative value makes them darker.
 
@@ -85,11 +85,11 @@ The fit already balances the colors of each frame, so a fitted picture shows 550
 
 Levels shows only when **Conversion** is **FlexColor**. **Print** has the tone sliders in Adjust, and **Print** and **Flat** can use Curves.
 
-**Shadow** and **Highlight** are the input levels that become black and white, on the FlexColor scale of 0 to 255. **Auto** sets them from the histogram of the selected crop.
+**Shadow** and **Highlight** are the input levels that become black and white, on the FlexColor scale of 0 to 255. **Auto** sets them from the darkest and lightest local averages in the selected area of the preview. It uses groups of 3 by 3 pixels.
 
 Select **Red**, **Green** or **Blue** to set the levels of one channel. **Neutral point** also shows then: it sets the gray of that channel, the same value that the **Gray** picker sets.
 
-**Shadow** and **Highlight** below **Auto %** set how much of the histogram **Auto** cuts off at each end. A negative value keeps free space at that end instead.
+For a scanner image or a camera negative, **Shadow** and **Highlight** below **Auto %** move each end by a percentage of the measured range. Zero keeps the measured value. A positive number moves the end in. A negative number moves the end out.
 
 The switch **Levels and midtone** turns off the levels, Midtone, the neutral point and the output levels, and keeps their values.
 
