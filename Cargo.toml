@@ -38,6 +38,12 @@ debug = "line-tables-only"
 [profile.dev.package.flexdrum-imaging]
 opt-level = 3
 
+[profile.dev.package.flexdrum-camera]
+opt-level = 3
+
+[profile.dev.package.rawler]
+opt-level = 3
+
 [profile.dev.package.fff-format]
 opt-level = 3
 
