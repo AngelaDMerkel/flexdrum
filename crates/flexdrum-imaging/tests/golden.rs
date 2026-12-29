@@ -103,6 +103,12 @@ struct Preview {
 }
 
 fn is_candidate(p: &Path) -> bool {
+    // macOS stores metadata in AppleDouble sidecars on some volumes.
+    if p.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"._"))
+    {
+        return false;
+    }
     matches!(
         p.extension()
             .and_then(|e| e.to_str())
@@ -279,6 +285,51 @@ fn scratch(tag: &str) -> PathBuf {
     d
 }
 
+fn write_report(dir: &Path, out: &Path, tmp: &Path) -> Result<Vec<Report>, String> {
+    let mut errors = Vec::new();
+    let mut files = Vec::new();
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => {
+                errors.push(format!("{}: {e}", dir.display()));
+                continue;
+            }
+        };
+        if is_candidate(&path) {
+            match path.metadata() {
+                Ok(meta) if meta.is_file() => files.push(path),
+                Ok(_) => {}
+                Err(e) => errors.push(format!("{}: {e}", path.display())),
+            }
+        }
+    }
+    files.sort();
+
+    let mut reports = Vec::new();
+    for file in files {
+        match check_file(&file, tmp) {
+            Ok(report) => reports.push(report),
+            Err(e) => errors.push(format!("{}: {e}", file.display())),
+        }
+    }
+
+    print(&reports);
+    let path = out.join("golden.csv");
+    std::fs::create_dir_all(out)
+        .and_then(|_| std::fs::write(&path, csv(&reports)))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    println!("wrote {}", path.display());
+
+    if errors.is_empty() {
+        Ok(reports)
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
 #[test]
 #[ignore = "needs FLEXDRUM_GOLDEN_DIR with real 3F files"]
 fn real_files_match_flexcolor() {
@@ -286,27 +337,13 @@ fn real_files_match_flexcolor() {
         eprintln!("FLEXDRUM_GOLDEN_DIR is not set; skipping");
         return;
     };
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
-        .map(|entry| entry.expect("read golden directory entry").path())
-        .filter(|p| is_candidate(p) && p.is_file())
-        .collect();
-    files.sort();
-
-    let tmp = scratch("real");
-    let mut reports = Vec::new();
-    for f in &files {
-        reports.push(check_file(f, &tmp).unwrap_or_else(|e| panic!("{}: {e}", f.display())));
-    }
-    std::fs::remove_dir_all(&tmp).ok();
-
-    print(&reports);
     let out = std::env::var_os("FLEXDRUM_GOLDEN_OUT")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/golden"));
-    std::fs::create_dir_all(&out).unwrap();
-    std::fs::write(out.join("golden.csv"), csv(&reports)).unwrap();
-    println!("wrote {}", out.join("golden.csv").display());
+    let tmp = scratch("real");
+    let result = write_report(&dir, &out, &tmp);
+    std::fs::remove_dir_all(tmp).ok();
+    let reports = result.unwrap_or_else(|errors| panic!("{errors}"));
 
     assert!(
         reports.iter().any(|report| report.preview.is_some()),
@@ -370,6 +407,31 @@ fn synthetic(path: &Path, correction: ImageCorrection, w: usize, h: usize) {
         SourceInfo::scanner_848(3200.0, 3, 2.0, "SIM", flexdrum_imaging::document::SOFTWARE),
     );
     doc.save(path, Flavor::FlexColor).unwrap();
+}
+
+#[test]
+fn synthetic_report_skips_sidecars_and_keeps_readable_scans_on_error() {
+    let tmp = scratch("mixed");
+    let dir = tmp.join("scans");
+    let out = tmp.join("out");
+    std::fs::create_dir(&dir).unwrap();
+    synthetic(&dir.join("scan.fff"), ImageCorrection::positive(), 96, 64);
+    for name in ["._scan.fff", "a.3f", "z.tiff"] {
+        std::fs::write(dir.join(name), b"not a TIFF").unwrap();
+    }
+
+    let errors = write_report(&dir, &out, &tmp)
+        .err()
+        .expect("unreadable scans must fail the run");
+    assert!(!errors.contains("._scan.fff"), "{errors}");
+    assert!(
+        errors.contains("a.3f") && errors.contains("z.tiff"),
+        "{errors}"
+    );
+    let text = std::fs::read_to_string(out.join("golden.csv")).unwrap();
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.lines().nth(1).unwrap().starts_with("\"scan.fff\","));
+    std::fs::remove_dir_all(tmp).unwrap();
 }
 
 #[test]
