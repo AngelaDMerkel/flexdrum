@@ -8,6 +8,7 @@ All notable changes to Flexdrum. Versions follow [Semantic Versioning](https://s
 
 - Text across the app is shorter and clearer. Warnings about files, exports and linked scans say what you can lose, and errors say what to do next ([#858](https://github.com/narrowstacks/flexdrum/pull/858)).
 - `flexctl inspect` now reads only the file information and the previews it needs, so it can check large 3F files faster ([#577](https://github.com/narrowstacks/flexdrum/issues/577)).
+- **FlexColor** uses the Mac application’s rounding for Midtone, the gray point, Brightness and Contrast. Saved settings can give slightly different colors.
 - **Auto** and a change of conversion keep a scan on its roll. After **Auto**, select **Use roll fit** to go back to the fit of the roll. With one scan marked, **Fit roll** now uses all open scans of its roll ([#578](https://github.com/narrowstacks/flexdrum/issues/578)).
 - The **Flat positive** export preset and `flexctl --flat` now also give slides a flat picture with no clipping. Before, slides went out as developed ([#315](https://github.com/narrowstacks/flexdrum/issues/315)).
 - **Auto** dust removal keeps small real things that it used to erase, such as stage lights, lamps, reflections, microphone stands and cables, and it finds more long fibers ([#219](https://github.com/narrowstacks/flexdrum/issues/219)).

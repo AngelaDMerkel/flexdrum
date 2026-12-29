@@ -20,7 +20,8 @@ fn look(t: &Table, x: i32) -> i32 {
 
 /// `CGammaCurve`: Gamma 2.0 is the identity.
 pub fn gamma(g: f64) -> Table {
-    let mut d = g - 1.0;
+    // The setting stores Gamma in single precision, then evaluates the power in double.
+    let mut d = f64::from(g as f32) - 1.0;
     if d < 1.0 {
         d = 1.0 - 0.8 * (1.0 - d);
     }
@@ -43,28 +44,34 @@ pub fn gamma_neg(film: FilmType, enhanced_shadow: bool) -> Table {
 /// Two parabolas through (0,0), (a,b), (16383,16383) with slope 1 at the join, shared by
 /// `CNegativeCurve` and `CSinglePointCurve`. `a`, `b` on the 14-bit scale.
 fn parabola_pair(a: f64, b: f64, below_bad: i32, above_bad: i32) -> Table {
-    if a <= 0.0 || a >= 16383.0 {
+    let (a, b) = (a as f32, b as f32);
+    if !(0.0..MAX as f32).contains(&a) {
         return identity();
     }
-    let m = 16383.0;
+    // Match the precision of the two branches. Truncating to a 14-bit code
+    // after a double-precision evaluation shifts some entries by one.
+    // A zero input is valid for a neutral point: only its upper
+    // branch is used, including at sample zero.
+    let (left, slope) = if a == 0.0 {
+        (0.0, 0.0)
+    } else {
+        ((a - b) / (a * a), 1.0 - (2.0 * a - 2.0 * b) / a)
+    };
+    let span = f64::from(MAX) - f64::from(a);
+    let right = ((f64::from(MAX as f32 - b) - span) / (span * span)) as f32;
     (0..N)
         .map(|xi| {
-            let x = xi as f64;
-            if x < a {
-                let y = ((a - b) / (a * a)) * x * x + x * (1.0 - (2.0 * a - 2.0 * b) / a);
-                if y <= 0.0 || y >= 16384.0 {
-                    below_bad
-                } else {
-                    y as i32
-                }
+            let x = xi as f32;
+            let (y, limit) = if x < a {
+                (left * x * x + slope * x, below_bad)
             } else {
                 let u = x - a;
-                let y = ((m - b) - (m - a)) / ((m - a) * (m - a)) * u * u + u + b;
-                if y <= 0.0 || y >= 16384.0 {
-                    above_bad
-                } else {
-                    y as i32
-                }
+                (right * u * u + u + b, above_bad)
+            };
+            if y <= 0.0 || y >= N as f32 {
+                limit
+            } else {
+                y as i32
             }
         })
         .collect()
@@ -167,16 +174,18 @@ pub fn contrast(contrast: i64, brightness: i64) -> Table {
     (0..N)
         .map(|xi| {
             let x = xi as f64;
+            // Add the two corrections before adding the source value.
+            // The order matters just below an integer boundary.
             let y = if x < 8192.0 {
                 let k = if b > 0.0 { x / 8192.0 } else { 1.0 };
-                x + k * b * 8192.0 + (x - 8192.0) * c * x / 16384.0
+                k * b * 8192.0 + (x - 8192.0) * c * x / 16384.0 + x
             } else {
                 let k = if b <= 0.0 {
                     (16383.0 - x) / 8192.0
                 } else {
                     1.0
                 };
-                x + k * b * 8192.0 + (x - 8192.0) * c * (16384.0 - x) / 16384.0
+                k * b * 8192.0 + (x - 8192.0) * c * (16384.0 - x) / 16384.0 + x
             };
             y.clamp(0.0, 16383.0) as i32
         })
@@ -219,7 +228,14 @@ pub fn final_luts_with(c: &ImageCorrection, neutral_on: bool) -> [Vec<u16>; 3] {
         _ => &GAMMA_NEG[usize::from(c.enhanced_shadow.unwrap_or(false))],
     };
     let gray = c.gray4();
-    let gray_mean = (gray[1] + gray[2] + gray[3]) as f64 / 3.0;
+    // CalcNeutralCurves passes the color negative's target to each
+    // curve as a whole 8-bit code, dropping the fractional part.
+    let mean = (gray[1] as f64 + gray[2] as f64 + gray[3] as f64) / 3.0;
+    let gray_mean = if film == FilmType::ColorNegative {
+        mean.trunc()
+    } else {
+        mean
+    };
     let (hi, sh, dots, [sh_mode, hi_mode]) =
         (c.highlight4(), c.shadow4(), c.dot_color(), c.end_points());
 
@@ -281,7 +297,11 @@ pub fn final_luts_with(c: &ImageCorrection, neutral_on: bool) -> [Vec<u16>; 3] {
                     }
                 })
         };
-        let at = |x: i32| dlo + (look(&inner, x) as i64 * (dhi - dlo) as i64 / 16383) as i32;
+        // Both scales are rounded to single precision before use. In
+        // particular (x - s) * input_scale can fall just below an integer.
+        let input_scale = MAX as f32 / (h - s) as f32;
+        let output_scale = (dhi - dlo) as f32 / MAX as f32;
+        let at = |x: i32| (dlo as f32 + look(&inner, x) as f32 * output_scale) as i32;
         let (black, white) = (moved(0).then(|| at(0)), moved(MAX).then(|| at(MAX)));
         let hs = |x: i32| -> i32 {
             if x < s {
@@ -292,7 +312,7 @@ pub fn final_luts_with(c: &ImageCorrection, neutral_on: bool) -> [Vec<u16>; 3] {
                     _ => 0,
                 }
             } else if x < h {
-                at(((x - s) as i64 * 16383 / (h - s) as i64) as i32)
+                at(((x - s) as f32 * input_scale) as i32)
             } else {
                 match (white, hm) {
                     (Some(w), _) => w,
@@ -358,6 +378,52 @@ mod tests {
         let neg = negative_curve(158.7, 100.6);
         assert_eq!((neg[0], neg[16383]), (0, 16383));
         assert!((neg[(158.7 * 64.0) as usize] - (100.6 * 64.0) as i32).abs() <= 2);
+    }
+
+    #[test]
+    fn slider_tables_match_at_rounding_boundaries() {
+        assert_eq!(gamma(1.33)[9339], 4879);
+        assert_eq!(contrast(20, -20)[4416], 325);
+        assert_eq!(contrast(32, 32)[160], 162);
+        assert_eq!(negative_curve(NEG_RGB[0].0, NEG_RGB[0].1)[2150], 3419);
+        assert_eq!(single_point(119., 128.)[2856], 3207);
+        assert_eq!(single_point(0., 85.)[0], 85 * 64);
+    }
+
+    #[test]
+    fn a_color_negative_uses_the_same_whole_gray_target_for_all_channels() {
+        let mut c = ImageCorrection::color_negative();
+        c.gray = Some(vec![128, 120, 128, 136]);
+        let initial = final_luts(&c);
+        for ch in 1..=3 {
+            let mut gray = vec![128, 120, 128, 136];
+            gray[ch] += 2;
+            c.gray = Some(gray.clone());
+            let same_target = final_luts(&c);
+            gray[ch] += 1;
+            c.gray = Some(gray);
+            let next_target = final_luts(&c);
+            for i in 0..3 {
+                assert_eq!(initial[i] == same_target[i], i + 1 != ch);
+                assert!(initial[i] != next_target[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn levels_use_single_precision_multipliers_before_truncation() {
+        let mut c = ImageCorrection::positive();
+        c.shadow = Some(vec![1024; 4]);
+        c.highlight = Some(vec![13056; 4]);
+        assert_eq!(final_luts(&c)[0][6657], 7670);
+
+        c.shadow = Some(vec![0; 4]);
+        c.highlight = Some(vec![16383; 4]);
+        let mut dots = c.dot_color();
+        dots[0] = 18;
+        dots[7] = 245;
+        c.dot_color = Some(dots.to_vec());
+        assert_eq!(final_luts(&c)[0][3925], 4650);
     }
 
     #[test]
