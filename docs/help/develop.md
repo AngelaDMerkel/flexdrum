@@ -87,7 +87,7 @@ Levels shows only when **Conversion** is **FlexColor**. **Print** has the tone s
 
 **Shadow** and **Highlight** are the input levels that become black and white, on the FlexColor scale of 0 to 255. **Auto** sets them from the darkest and lightest local averages in the selected area of the preview. It uses groups of 3 by 3 pixels.
 
-Select **Red**, **Green** or **Blue** to set the levels of one channel. **Neutral point** also shows then: it sets the gray of that channel, the same value that the **Gray** picker sets.
+With **RGB**, the shadow levels move in proportion to their distance from white. The highlight levels move in proportion to their distance from black. Select **Red**, **Green** or **Blue** to set the levels of one channel. **Neutral point** also shows then: it sets the gray of that channel, the same value that the **Gray** picker sets.
 
 For a scanner image or a camera negative, **Shadow** and **Highlight** below **Auto %** move each end by a percentage of the measured range. Zero keeps the measured value. A positive number moves the end in. A negative number moves the end out.
 

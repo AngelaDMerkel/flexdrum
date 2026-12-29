@@ -4,7 +4,10 @@
 use flexdrum_imaging::develop::{self, Adjustments, EngineKind, Film, GrayMix, Sharpening};
 use flexdrum_imaging::knobs::{KNOBS, KnobId, Section, knob};
 use flexdrum_imaging::settings::ImageSetting;
-use flexdrum_imaging::workflow;
+use flexdrum_imaging::{
+    tone::{self, End},
+    workflow,
+};
 use gpui_kit::*;
 
 use super::Workspace;
@@ -99,22 +102,43 @@ impl Workspace {
         let measured = (id == KnobId::DarkDetail)
             .then(|| self.with_shadow_noise())
             .flatten();
+        // Every point on the drag uses the original RGB ratios, including
+        // when the pointer reverses direction or returns to its starting value.
+        let master = match id {
+            KnobId::Shadow => Some(End::Shadow),
+            KnobId::Highlight => Some(End::Highlight),
+            _ => None,
+        };
+        let anchor = master.and_then(|end| {
+            if step != Step::Continue {
+                return None;
+            }
+            let start = self.docs[self.selected?].gesture_start()?;
+            Some((end, start.correction.clone()))
+        });
         let changed = self.edit_selected(step, cx, |s| {
+            if let Some((end, start)) = anchor {
+                return tone::set_level_from(&mut s.correction, &start, 0, end, v.round() as i64);
+            }
             if let Some(m) = measured {
                 *s = m;
             }
             knob(id).set(s, v)
         });
         // Temperature and tint are another view of the Red, Green and Blue balance: moving one
-        // moves the others' sliders. A level of all channels moves those of each, and one end
-        // can move the other out of its way.
-        if changed
-            && (matches!(
-                id,
-                KnobId::Temperature | KnobId::Tint | KnobId::Red | KnobId::Green | KnobId::Blue
-            ) || matches!(knob(id).section, Section::Levels | Section::OutputLevels))
+        // moves the others' sliders. Also reflect a limit even if the slider
+        // tried to move beyond the allowed gap and no setting changed.
+        if matches!(knob(id).section, Section::Levels | Section::OutputLevels)
+            || (changed
+                && matches!(
+                    id,
+                    KnobId::Temperature | KnobId::Tint | KnobId::Red | KnobId::Green | KnobId::Blue
+                ))
         {
             self.pending_slider_sync = true;
+            if !changed && !self.syncing_sliders {
+                cx.notify();
+            }
         }
     }
 
