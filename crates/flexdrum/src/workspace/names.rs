@@ -365,6 +365,15 @@ impl Workspace {
         self.docs
             .iter()
             .any(|d| matches!(d.kind(), Kind::Scan { path: Some(q) } if q == p))
+            || self.is_camera_source(p)
+    }
+
+    /// Protect originals even when a different name or a link points to the file.
+    pub(super) fn is_camera_source(&self, path: &Path) -> bool {
+        self.docs
+            .iter()
+            .filter_map(|d| d.camera_source.as_deref())
+            .any(|source| source == path || same_file::is_same_file(source, path).unwrap_or(false))
     }
 
     /// Reserves the file a finished scan is saved to: the scans' preset with the job's roll and

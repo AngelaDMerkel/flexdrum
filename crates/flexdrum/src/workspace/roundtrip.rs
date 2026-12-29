@@ -111,6 +111,9 @@ impl Workspace {
         opts: flexdrum_imaging::document::ExportOptions,
         cx: &mut Context<Self>,
     ) {
+        if !self.can_write_to(&path, cx) {
+            return;
+        }
         let doc = self.docs[i].doc().clone();
         let id = self.docs[i].id;
         // Linking is opt-in; off, the export is a plain file and the library is not involved.

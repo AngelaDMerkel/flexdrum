@@ -17,6 +17,16 @@ use crate::doc::Kind;
 use crate::t;
 
 impl Workspace {
+    /// A manually selected path bypasses the name preset's check for open files.
+    pub(super) fn can_write_to(&mut self, path: &std::path::Path, cx: &mut Context<Self>) -> bool {
+        if self.is_camera_source(path) {
+            self.status = t!("docs-camera-original");
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     /// Where scans are written: `FLEXDRUM_OUTPUT_DIR`, the chosen folder, or Pictures.
     pub(super) fn output_dir(&self) -> PathBuf {
         if let Some(d) = std::env::var_os("FLEXDRUM_OUTPUT_DIR") {
@@ -83,6 +93,9 @@ impl Workspace {
     /// beside it the scan's log TIFF the LUT takes as input, in the background.
     pub fn export_lut_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let Some(i) = self.selected else { return };
+        if !self.can_write_to(&path, cx) || !self.can_write_to(&lut::input_path(&path), cx) {
+            return;
+        }
         let doc = self.docs[i].doc().clone();
         let opts = LutOptions {
             size: lut::DEFAULT_SIZE,
@@ -194,6 +207,9 @@ impl Workspace {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) {
+        if !self.can_write_to(&path, cx) {
+            return;
+        }
         let Some(d) = self.docs.get(i) else { return };
         let id = d.id;
         let doc = d.doc().clone();

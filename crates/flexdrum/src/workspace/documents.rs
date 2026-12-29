@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use flexdrum_imaging::develop;
 use gpui_kit::*;
 
-use super::pick::{PickKind, pick_paths};
+use super::inspector::InspectorTab;
+use super::pick::{PickKind, pick_path, pick_paths};
+use super::tasks::Task;
 use super::{Doc, SaveState, Sheet, Workspace};
 use crate::doc::Kind;
 use crate::scan_cache;
@@ -270,6 +272,63 @@ impl Workspace {
         pick_paths(cx, PickKind::Files, &t!("docs-open"), |w, paths, cx| {
             w.open_paths(paths, cx)
         });
+    }
+
+    /// Opening a RAW as a negative is explicit: a photograph of a scene has the same format.
+    pub fn open_camera_negative(&mut self, cx: &mut Context<Self>) {
+        pick_path(
+            cx,
+            PickKind::Files,
+            &t!("docs-open"),
+            Self::open_camera_file,
+        );
+    }
+
+    fn open_camera_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(held) = self.read_file(&path, cx) else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let task =
+            Task::new("Opening", name.clone()).status(t!("library-opening", name = name.as_str()));
+        let side = self.settings.performance.working_side();
+        let source = path.clone();
+        self.run_task(
+            task,
+            cx,
+            move || -> flexdrum_imaging::Result<_> {
+                let _held = held;
+                let doc = flexdrum_camera::open_negative(&source)?;
+                let view = std::sync::Arc::new(doc.image.load()?.downscale(side));
+                Ok((doc, view))
+            },
+            move |w, result, cx| match result {
+                Ok((doc, view)) => {
+                    // A resident scan with no 3F path cannot be saved in place, cached as a
+                    // 3F or linked to exports. Save asks for a separate file.
+                    let mut d =
+                        Doc::with_view(w.alloc_doc(), name, Kind::Scan { path: None }, doc, view);
+                    d.camera_source = Some(path);
+                    d.opened = true;
+                    w.docs.push(d);
+                    w.set_mode(super::mode::OPENED, cx);
+                    w.set_inspector_tab(InspectorTab::Develop, cx);
+                    w.select(Some(w.docs.len() - 1), cx);
+                    w.status = t!("docs-camera-negative");
+                }
+                Err(e) => {
+                    w.status = t!(
+                        "docs-open-failed",
+                        path = path.display().to_string(),
+                        error = e.to_string()
+                    );
+                }
+            },
+        );
     }
 
     /// Opens 3F files, or TIFFs that hold FlexColor data (a 3F re-saved by another program). An
