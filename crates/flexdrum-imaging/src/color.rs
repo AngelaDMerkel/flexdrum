@@ -16,7 +16,7 @@ pub const HUES: [&str; 6] = ["Red", "Green", "Blue", "Cyan", "Magenta", "Yellow"
 /// `ColorMap14bit`: selective color correction plus saturation, as 6 hue regions x 3 channels.
 pub struct ColorMap {
     /// coef[region][channel], already including saturation, divided by 100 at use.
-    coef: [[f64; 3]; 6],
+    coef: [[f32; 3]; 6],
 }
 
 impl ColorMap {
@@ -24,10 +24,14 @@ impl ColorMap {
         if !c.apply_cc() {
             return None;
         }
-        let cc = c.color_corr();
-        let s = c.saturation.unwrap_or(0) as f64;
+        let cc = c.color_corr().map(|v| v as i16);
+        let s = c.saturation.unwrap_or(0) as i16;
+        // The bypass test is on the original settings, before combining the columns.
+        if cc.iter().all(|&v| i32::from(v) + i32::from(s) == 0) {
+            return None;
+        }
         // eColorType 1..6 = R,G,B,C,M,Y; cc(row, col) at (row-1)*6 + (col-1).
-        let at = |row: usize, col: usize| cc[(row - 1) * 6 + (col - 1)] as f64;
+        let at = |row: usize, col: usize| cc[(row - 1) * 6 + (col - 1)];
         // Channel k loses the columns of the other two primaries and its own complement; the
         // same three regions also get the saturation term.
         const COLS: [[usize; 3]; 3] = [[2, 3, 4], [1, 3, 5], [1, 2, 6]];
@@ -35,8 +39,11 @@ impl ColorMap {
         for (region, row) in coef.iter_mut().enumerate() {
             for (k, v) in row.iter_mut().enumerate() {
                 let cols = COLS[k];
-                *v = cols.iter().map(|&col| at(region + 1, col)).sum::<f64>()
-                    + if cols.contains(&(region + 1)) { s } else { 0.0 };
+                let start = if cols.contains(&(region + 1)) { s } else { 0 };
+                *v = f32::from(
+                    cols.into_iter()
+                        .fold(start, |sum, col| sum.wrapping_add(at(region + 1, col))),
+                );
             }
         }
         coef.iter()
@@ -46,7 +53,7 @@ impl ColorMap {
     }
 
     pub fn apply(&self, px: &mut [u16]) {
-        let (r, g, b) = (f64::from(px[0]), f64::from(px[1]), f64::from(px[2]));
+        let (r, g, b) = (f32::from(px[0]), f32::from(px[1]), f32::from(px[2]));
         let w = [
             (r - g.max(b)).max(0.0),
             (g - r.max(b)).max(0.0),
@@ -57,8 +64,12 @@ impl ColorMap {
         ];
         let v = [r, g, b];
         for k in 0..3 {
-            let d: f64 = (0..6).map(|h| w[h] * self.coef[h][k]).sum::<f64>() / 100.0;
-            px[k] = ((v[k] - d) as i16 as i32).clamp(0, MAX) as u16;
+            let d = (0..6).map(|h| w[h] * self.coef[h][k]).sum::<f32>() / 100.0;
+            // Large selective corrections can cross either limit of a signed short.
+            // FlexColor truncates to an integer, narrows to 16 bits, then clips to RGB14.
+            // A direct float-to-i16 cast would saturate before the clip.
+            let corrected = (v[k] - d) as i32 as i16;
+            px[k] = i32::from(corrected).clamp(0, MAX) as u16;
         }
     }
 }
@@ -192,6 +203,72 @@ mod tests {
         let mut gray = [5000, 5000, 5000];
         m.apply(&mut gray);
         assert_eq!(gray, [5000, 5000, 5000]);
+    }
+
+    #[test]
+    fn selective_color_narrows_before_clipping() {
+        let red = |amount| {
+            let mut cc = vec![0; 36];
+            cc[0] = amount;
+            ImageCorrection {
+                color_corr: Some(cc),
+                ..Default::default()
+            }
+        };
+        // Green and blue are 5 times red before the signed 16-bit step.
+        assert_eq!(
+            corrected_color(&red(-500), [4096, 0, 0]),
+            [4096, 16383, 16383]
+        );
+        assert_eq!(corrected_color(&red(-500), [8191, 0, 0]), [8191, 0, 0]);
+        assert_eq!(
+            corrected_color(&red(500), [8191, 0, 0]),
+            [8191, 16383, 16383]
+        );
+
+        // At large combined gains even the precision before narrowing matters.
+        let mixed = ImageCorrection {
+            color_corr: Some(vec![500; 36]),
+            saturation: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(
+            corrected_color(&mixed, [14237, 11638, 641]),
+            [6905, 4280, 0]
+        );
+    }
+
+    #[test]
+    fn saturation_and_selective_color_can_cancel_at_the_bypass_test() {
+        let c = ImageCorrection {
+            color_corr: Some(vec![-15; 36]),
+            saturation: Some(15),
+            ..Default::default()
+        };
+        assert!(ColorMap::new(&c).is_none());
+        let disabled = ImageCorrection {
+            apply_cc: Some(false),
+            saturation: Some(100),
+            ..Default::default()
+        };
+        assert!(ColorMap::new(&disabled).is_none());
+    }
+
+    #[test]
+    fn shadow_depth_lifts_rgb_together_before_clipping() {
+        let mut c = ImageCorrection {
+            lightness: Some(50),
+            ..Default::default()
+        };
+        let lift = Lightness::new(&c).unwrap();
+        let mut px = [10000, 6000, 3000];
+        lift.apply(&mut px);
+        assert_eq!(px, [11762, 7762, 4762]);
+        let mut red = [16383, 0, 0];
+        lift.apply(&mut red);
+        assert_eq!(red, [16383, 2097, 2097]);
+        c.apply_sliders = Some(false);
+        assert!(Lightness::new(&c).is_none());
     }
 
     #[test]
