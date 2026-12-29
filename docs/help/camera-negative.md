@@ -18,7 +18,14 @@ If the clear edges agree, Flexdrum uses them to balance the colors and sets the 
 Otherwise, the first fit ignores 5% at each edge to reduce the effect of the holder.
 Colors can differ from a scanner.
 
-The picture keeps all edges. The RAW file has no scan resolution for the film, so **Crop Scan** is not available.
+## Set the inversion area
+
+1. In **Edit**, press **C** or select **Edit > Inversion Area**.
+2. Drag a box around the picture. Keep the film edges and the holder outside the box. When you release the button, Flexdrum uses the contents of the box to adjust the full frame.
+3. To change the area, move the box or drag a handle. The adjustment changes when you release the button.
+4. Select **Done** to hide the box. **Auto** continues to use the same area. Press **C** to show it again. Select **Clear** to use the full frame.
+
+The box does not crop the picture or the export. The size of the box is in pixels. A 3F file that you save with Flexdrum keeps the area.
 
 The RAW file stays unchanged. To keep your edits, select **File > Save As 3F**.
 Flexdrum saves a separate file. The RAW file does not go into the Library.

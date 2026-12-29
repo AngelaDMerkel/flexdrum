@@ -10,7 +10,8 @@
 //!
 //! A scan's crop is part of its setting (FlexColor's keys, `flexdrum_imaging::crop`). While the
 //! user changes it ([`OpenDoc::set_cropping`]) the scan shows whole, with the crop as its one box
-//! ([`OpenDoc::boxes`]), and the same methods edit it.
+//! ([`OpenDoc::boxes`]), and the same methods edit it. A camera negative uses the box to select
+//! the area for inversion. It leaves the image and export dimensions unchanged.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,8 +20,9 @@ use flexdrum_imaging::crop::{self, clear_crop};
 use flexdrum_imaging::develop;
 use flexdrum_imaging::document::ScanDocument;
 use flexdrum_imaging::image::Image;
+use flexdrum_imaging::metadata::INVERSION_AREA;
 use flexdrum_imaging::paste::{self, PasteGroup, PasteGroups};
-use flexdrum_imaging::settings::ImageSetting;
+use flexdrum_imaging::settings::{ImageSetting, ToPlist};
 use flexdrum_library::HistoryEvent;
 use flextight::frames::Frame;
 
@@ -32,6 +34,15 @@ pub const MIN_CROP_CM: f32 = 0.4;
 
 /// Undo steps kept per document.
 const HISTORY: usize = 100;
+
+pub(crate) fn clear_inversion_area(s: &mut ImageSetting) {
+    s.extra.remove(INVERSION_AREA);
+}
+
+fn valid_area(c: Crop) -> bool {
+    let span = |start: f32, len: f32| start >= 0.0 && start + len > start && start + len <= 1.0;
+    span(c.x, c.w) && span(c.y, c.h)
+}
 
 /// Crop aspect ratios offered for drawing and for fitting the selected crop (long : short side).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -264,6 +275,11 @@ impl OpenDoc {
 
     pub fn is_preview(&self) -> bool {
         matches!(self.kind, Kind::Preview { .. })
+    }
+
+    /// True also for a camera negative reopened from its 3F copy.
+    pub fn is_camera_scan(&self) -> bool {
+        !self.is_preview() && flexdrum_imaging::metadata::is_camera_scan(&self.doc)
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -558,12 +574,13 @@ impl OpenDoc {
         }
     }
 
-    /// Whether a crop can be stored with this document: it is a scan of a known resolution.
+    /// Camera negatives use an inversion box, which needs no film resolution.
     pub fn can_crop(&self) -> bool {
-        !self.is_preview() && self.doc.scan_size().can_crop(&self.setting())
+        self.is_camera_scan()
+            || (!self.is_preview() && self.doc.scan_size().can_crop(&self.setting()))
     }
 
-    /// Whether the crop of this scan is being changed.
+    /// Whether the crop or inversion area of this scan is being changed.
     pub fn cropping(&self) -> bool {
         self.cropping
     }
@@ -623,11 +640,43 @@ impl OpenDoc {
         })
     }
 
-    /// The crop boxes the viewer shows and edits, in film coordinates: a preview's crops, or the
-    /// crop of a scan while it is being changed.
+    /// Area for fitting the camera negative, in film coordinates, also when the box is hidden.
+    pub fn inversion_area(&self) -> Option<Crop> {
+        if !self.is_camera_scan() {
+            return None;
+        }
+        let s = self.doc.settings.current()?;
+        let [x, y, w, h] = s.extra.get(INVERSION_AREA)?.as_array()?.as_slice() else {
+            return None;
+        };
+        let area = Crop {
+            x: x.as_real()? as f32,
+            y: y.as_real()? as f32,
+            w: w.as_real()? as f32,
+            h: h.as_real()? as f32,
+            orient: Orient::of_setting(s),
+            skew: develop::skew(s),
+            ..Crop::WHOLE
+        };
+        valid_area(area).then_some(area)
+    }
+
+    fn set_inversion_area(&mut self, c: Crop, step: Step) -> Option<usize> {
+        if !valid_area(c) {
+            return None;
+        }
+        self.edit(step, |s| {
+            let values = [c.x, c.y, c.w, c.h].map(f64::from).to_vec();
+            s.extra.insert(INVERSION_AREA.into(), values.to_plist());
+            true
+        });
+        Some(0)
+    }
+
+    /// The boxes the viewer shows and edits, in film coordinates.
     pub fn boxes(&self) -> Vec<Crop> {
         if self.cropping {
-            self.scan_crop().into_iter().collect()
+            self.crop_box(0).into_iter().collect()
         } else {
             self.crops().to_vec()
         }
@@ -635,10 +684,16 @@ impl OpenDoc {
 
     /// Box `i` of [`OpenDoc::boxes`].
     pub fn crop_box(&self, i: usize) -> Option<Crop> {
-        if self.cropping {
-            self.scan_crop().filter(|_| i == 0)
+        if !self.cropping {
+            return self.crops().get(i).copied();
+        }
+        if i != 0 {
+            return None;
+        }
+        if self.is_camera_scan() {
+            self.inversion_area()
         } else {
-            self.crops().get(i).copied()
+            self.scan_crop()
         }
     }
 
@@ -772,7 +827,14 @@ impl OpenDoc {
     /// Changes crop `i` to a rectangle on the preview as shown, keeping its orientation.
     pub fn edit_view_crop(&mut self, i: usize, c: Crop, step: Step) {
         if self.cropping {
-            self.set_scan_crop(Some(c.from_view(self.orientation())), step);
+            let area = c.from_view(self.orientation());
+            if self.is_camera_scan() {
+                if i == 0 {
+                    self.set_inversion_area(area, step);
+                }
+            } else {
+                self.set_scan_crop(Some(area), step);
+            }
             return;
         }
         let Some(&old) = self.crops().get(i) else {
@@ -794,6 +856,9 @@ impl OpenDoc {
     /// place while the user changes it (None otherwise).
     pub fn add_crop(&mut self, c: Crop) -> Option<usize> {
         if self.cropping {
+            if self.is_camera_scan() {
+                return self.set_inversion_area(c, Step::New);
+            }
             self.set_scan_crop(Some(c), Step::New);
             return self.scan_crop().map(|_| 0);
         }
@@ -818,7 +883,16 @@ impl OpenDoc {
 
     pub fn remove_crop(&mut self, i: usize) {
         if self.cropping {
-            self.set_scan_crop(None, Step::New);
+            if self.is_camera_scan() {
+                if i == 0 {
+                    self.edit(Step::New, |s| {
+                        clear_inversion_area(s);
+                        true
+                    });
+                }
+            } else {
+                self.set_scan_crop(None, Step::New);
+            }
             return;
         }
         if i >= self.crops().len() {
@@ -1681,6 +1755,148 @@ mod tests {
 
     fn px_crop(d: &OpenDoc) -> Option<(usize, usize, usize, usize)> {
         d.doc().scan_size().crop(&d.setting())
+    }
+
+    fn camera() -> OpenDoc {
+        let mut s = scan();
+        let doc = Arc::make_mut(&mut s.doc);
+        doc.source.device_type = flexdrum_imaging::metadata::UNSPECIFIED_DEVICE_TYPE;
+        doc.source.scan_ppi = 0;
+        doc.dpi = 0.0;
+        doc.settings.metadata.as_mut().unwrap().dpi = 0.0;
+        s
+    }
+
+    #[test]
+    fn camera_area_survives_a_turn_and_xml_without_cropping_the_image() {
+        let mut s = camera();
+        assert!(s.is_camera_scan() && s.set_cropping(true));
+        assert!(!scan().is_camera_scan() && !preview().is_camera_scan());
+        let area = Crop::from_points((0.125, 0.25), (0.625, 0.5));
+        assert_eq!(s.add_view_crop(area), Some(0));
+        assert_eq!(s.boxes(), [area]);
+        assert_eq!(s.crop_box(1), None);
+        s.rotate(1, true);
+        let film = Crop {
+            orient: s.orientation(),
+            ..area
+        };
+        assert_eq!(s.inversion_area(), Some(film));
+        assert_eq!(s.view_crops(), [film.to_view(s.orientation())]);
+        assert!(s.set_cropping(false));
+        assert!(s.boxes().is_empty() && s.crop_box(0).is_none());
+        assert_eq!(s.inversion_area(), Some(film));
+        assert_eq!(
+            (s.scan_crop(), s.shown_crop(), px_crop(&s)),
+            (None, None, None)
+        );
+        assert_eq!(
+            develop::oriented_size(s.doc.scan_size(), &s.render_setting()),
+            (30, 40)
+        );
+
+        let xml = s.doc.settings.to_xml().unwrap();
+        let mut reopened = camera();
+        Arc::make_mut(&mut reopened.doc).settings =
+            flexdrum_imaging::settings::SettingsList::from_xml(&xml).unwrap();
+        assert_eq!(reopened.inversion_area(), Some(film));
+        assert!(reopened.setting().description.unwrap().resolution.is_none());
+        assert_eq!(reopened.doc.dpi, 0.0);
+        assert!(
+            !develop::flexcolor_setting(&reopened.setting())
+                .extra
+                .contains_key(INVERSION_AREA)
+        );
+    }
+
+    #[test]
+    fn camera_area_edits_follow_the_view_and_group_by_gesture() {
+        let mut s = camera();
+        s.rotate(1, false);
+        let turn = s.orientation();
+        let rect = |x| Crop {
+            x,
+            y: 0.25,
+            w: 0.25,
+            h: 0.5,
+            orient: turn,
+            ..Crop::WHOLE
+        };
+        assert_eq!(s.add_view_crop(rect(0.0)), None);
+        s.set_cropping(true);
+        s.add_view_crop(rect(0.0));
+        for x in [0.125, 0.25, 0.375] {
+            s.edit_view_crop(0, rect(x), Step::Continue);
+        }
+        s.end_step();
+        assert_eq!(s.inversion_area(), Some(rect(0.375).from_view(turn)));
+        assert_eq!(s.history_len(), (3, 0));
+        assert!(s.undo());
+        assert_eq!(s.view_crops(), [rect(0.0)]);
+        assert!(s.redo());
+        assert_eq!(s.view_crops(), [rect(0.375)]);
+        s.remove_crop(0);
+        assert_eq!(s.inversion_area(), None);
+        assert!(s.undo());
+        assert_eq!(s.view_crops(), [rect(0.375)]);
+        assert_eq!(px_crop(&s), None);
+    }
+
+    #[test]
+    fn inversion_area_stays_with_the_frame_when_pasting_a_look() {
+        let mut first = camera();
+        let mut second = camera();
+        let mut ordinary = scan();
+        first.set_cropping(true);
+        second.set_cropping(true);
+        first.add_view_crop(crop(0.1));
+        second.add_view_crop(crop(0.5));
+        let a = first.inversion_area().unwrap();
+        let b = second.inversion_area().unwrap();
+        assert_ne!(a, b);
+        first.edit(Step::New, |s| {
+            s.correction.contrast = Some(9);
+            true
+        });
+        assert!(second.paste_adjustments(&first.setting()));
+        assert_eq!(second.inversion_area(), Some(b));
+        assert_eq!(second.setting().correction.contrast, Some(9));
+        assert!(ordinary.paste_adjustments(&first.setting()));
+        assert!(!ordinary.setting().extra.contains_key(INVERSION_AREA));
+        first.paste_adjustments(&ordinary.setting());
+        assert_eq!(first.inversion_area(), Some(a));
+    }
+
+    #[test]
+    fn invalid_inversion_areas_are_ignored() {
+        let mut s = camera();
+        s.set_cropping(true);
+        for bad in [
+            Crop {
+                x: -0.1,
+                ..crop(0.)
+            },
+            Crop {
+                y: f32::NAN,
+                ..crop(0.)
+            },
+            Crop { w: 0., ..crop(0.) },
+            Crop {
+                h: f32::INFINITY,
+                ..crop(0.)
+            },
+            crop(0.9),
+        ] {
+            assert_eq!(s.add_crop(bad), None);
+        }
+        assert!(!s.is_dirty());
+        for bad in [vec![0.1_f64], vec![0.0, 0.9, 0.5, 0.5]] {
+            s.edit(Step::New, |setting| {
+                setting.extra.insert(INVERSION_AREA.into(), bad.to_plist());
+                true
+            });
+            assert_eq!(s.inversion_area(), None);
+        }
     }
 
     /// The scan is 40 x 30 pixels.
